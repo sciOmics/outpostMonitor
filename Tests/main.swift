@@ -1,0 +1,60 @@
+import Foundation
+
+var failed = 0
+func check(_ name: String, _ ok: Bool, _ got: Any = "") { print(ok ? "ok  " : "FAIL", name, ok ? "" : "got \(got)"); if !ok { failed += 1 } }
+func near(_ a: Double?, _ b: Double, _ tol: Double = 0.02) -> Bool { a.map { abs($0 - b) <= max(abs(b) * tol, 0.001) } ?? false }
+let mb = 1_048_576.0, port = UInt16(CommandLine.arguments[1])!
+
+// Published example from RFC 3414 A.3.2.
+let key = SNMPClient.localizedKey("maplesyrup", [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2])
+check("RFC 3414 key", key.map { String(format: "%02x", $0) }.joined() == "6695febc9288e36282235fc7151f128497b38f3f")
+
+var g = RateGroup()
+_ = g.update(["v": [4_294_967_000]], at: 0, wraps: true); _ = g.update(["v": [4_294_967_100]], at: 5, wraps: true)
+check("32-bit counter wrap", g.update(["v": [104]], at: 10, wraps: true)["v"]?[0] == 60)
+check("holds rate between refreshes", g.update(["v": [104]], at: 12, wraps: true)["v"]?[0] == 60)
+check("falls to zero when idle", g.update(["v": [104]], at: 40, wraps: true)["v"]?[0] == 0)
+check("volume names", SynologyReader.volumeName("/dev/vg1/volume_1") == "Volume 1" && SynologyReader.volumeName("dm-3") == "dm-3")
+
+func reader(_ u: String, _ a: String, _ p: String, _ port: UInt16) -> SynologyReader {
+    SynologyReader(host: "127.0.0.1", port: port, credentials: SNMPCredentials(user: u, auth: a, priv: p))
+}
+func failure(_ r: SynologyReader) -> SNMPError? { do { _ = try r.poll(); return nil } catch { return error as? SNMPError } }
+Thread.sleep(forTimeInterval: 0.5)
+let wu = failure(reader("nobody", "testauth123", "testpriv123", port)), wa = failure(reader("monitor", "wrongwrong", "testpriv123", port))
+check("wrong username", wu == .refused("SNMP username not recognized"), String(describing: wu))
+check("wrong password", wa == .refused("Wrong SNMP password"), String(describing: wa))
+let wp = failure(reader("monitor", "testauth123", "wrongwrong", port))
+check("wrong privacy password", wp == .unreachable(SNMPClient.ignored), String(describing: wp)); print("     ->", wp?.message ?? "")
+let off = failure(reader("monitor", "testauth123", "testpriv123", port + 1))
+check("SNMP off", off == .unreachable("SNMP is not running on the device"), String(describing: off))
+
+let c = SNMPClient(host: "127.0.0.1", port: port, credentials: SNMPCredentials(user: "monitor", auth: "testauth123", priv: "testpriv123"))
+do {
+    _ = try c.get(["1.3.6.1.4.1.6574.1.2.0"]); c.skewClock(by: 5000)
+    check("recovers from a device restart", try c.get(["1.3.6.1.4.1.6574.1.2.0"]).values.first?.double == 41)
+} catch { check("recovers from a device restart", false, error) }
+
+let r = reader("monitor", "testauth123", "testpriv123", port)
+do {
+    var s = try r.poll()
+    let t0 = SNMPClient.now
+    var polls = 1
+    while SNMPClient.now - t0 < 17 { Thread.sleep(forTimeInterval: 1); s = try r.poll(); polls += 1 }
+    let a = SNMPClient.now; _ = try r.poll(); print(String(format: "     one poll takes %.0f ms", (SNMPClient.now - a) * 1000))
+    // Polling every second, a 5 s refresh is timed to within about 1 s.
+    check("volume 1 read 100 MB/s", near(s.volumeIO.first?.read, 100 * mb, 0.25), s.volumeIO)
+    check("volume 1 write 20 MB/s", near(s.volumeIO.first?.write, 20 * mb, 0.25), s.volumeIO)
+    print("     read", (s.volumeIO.first?.read ?? 0) / mb, "MB/s")
+    check("volume 1 busy 64%", s.volumeIO.first?.name == "Volume 1" && s.volumeIO.first?.busy == 0.64)
+    check("volume 2 idle", s.volumeIO.last?.read == 0 && s.volumeIO.last?.write == 0)
+    check("five drives, no synoboot", s.driveIO.map(\.name) == (1...5).map { "sata\($0)" }, s.driveIO)
+    check("drive busy", s.driveIO[2].busy == 0.63)
+    check("CPU 25%", near(s.cpu, 0.25), s.cpu as Any)
+    check("memory 25% used", near(s.memFraction, 0.25), s.memFraction)
+    check("volume space", s.disks.map(\.mount) == ["Volume 1", "Volume 2"] && near(s.disks[0].total, 62.8e12))
+    check("degraded pool warns", s.warnings == ["Storage Pool 1: DEGRADED"], s.warnings)
+    check("network counts eth0 once", near(s.rx, 10 * mb, 0.25), s.rx as Any)
+    check("temperature, cores, load", s.temp == 41 && s.cores == 4 && s.load == "1.23  0.98  0.76", s.load)
+} catch { check("polling", false, error) }
+print(failed == 0 ? "ALL PASSED" : "\(failed) FAILED"); exit(failed == 0 ? 0 : 1)
