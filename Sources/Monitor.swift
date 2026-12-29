@@ -69,6 +69,9 @@ final class HostMonitor: ObservableObject, Identifiable {
     /// What is typed into the SNMP form; cleared once saved.
     @Published var form = SNMPCredentials(user: "", auth: "", priv: "")
     @Published var formError: String?
+    /// The last minute, for line graphs in the menu bar.
+    private(set) var recent: [Sample] = []
+    static let recentLength = 30
     var onChange: () -> Void = {}
 
     private var process: Process?
@@ -143,6 +146,7 @@ final class HostMonitor: ObservableObject, Identifiable {
 
     private func accept(_ s: Sample) {
         sample = s
+        recent = Array((recent + [s]).suffix(Self.recentLength))
         failures = 0
         if status != .live { status = .live }
         if let c = s.cpu { cpuHistory = Array((cpuHistory + [c]).suffix(Self.historyLength)) }
@@ -211,7 +215,7 @@ final class HostMonitor: ObservableObject, Identifiable {
     /// Refused logins wait for a click, because servers ban addresses after a few of them.
     /// Anything else is retried, less and less often.
     private func fail(_ s: Status) {
-        cpuHistory = []; ioHistory = []
+        cpuHistory = []; ioHistory = []; recent = []
         status = s
         if case .offline = s {
             failures += 1
@@ -241,6 +245,8 @@ final class Store: ObservableObject {
     @Published var hosts: [HostMonitor] = []
     @Published var configError: String?
     @Published var icon = NSImage()
+    @Published var options = MenuBarOptions() { didSet { redrawIcon() } }
+    @Published var showOptions = false
     @Published var opensAtLogin = SMAppService.mainApp.status == .enabled
     private var activity: NSObjectProtocol?
 
@@ -282,30 +288,5 @@ final class Store: ObservableObject {
         redrawIcon()
     }
 
-    /// Per machine: its initial, then CPU and memory bars, and a disk activity bar if known.
-    /// Faded when offline.
-    func redrawIcon() {
-        let cells: [(letter: String, live: Bool, bars: [Double])] = hosts.map { h in
-            let s = h.status == .live ? h.sample : nil
-            return (String(h.config.name.prefix(1)), s != nil, [s?.cpu ?? 0, s?.memFraction ?? 0] + (h.config.snmp != nil ? [s?.busiest ?? 0] : []))
-        }
-        func width(_ bars: Int) -> Double { 13 + Double(bars) * 5 }
-        let img = NSImage(size: NSSize(width: max(20, cells.reduce(0) { $0 + width($1.bars.count) }), height: 18), flipped: false) { _ in
-            var x = 0.0
-            for c in cells {
-                (c.letter as NSString).draw(at: NSPoint(x: x + 1, y: 2), withAttributes: [
-                    .font: NSFont.systemFont(ofSize: 10, weight: .semibold), .foregroundColor: NSColor.black.withAlphaComponent(c.live ? 1 : 0.4)])
-                for (j, v) in c.bars.enumerated() {
-                    let r = NSRect(x: x + 11 + Double(j) * 5, y: 2, width: 4, height: 14)
-                    NSColor.black.withAlphaComponent(c.live ? 0.28 : 0.15).setFill()
-                    NSBezierPath(roundedRect: r, xRadius: 1, yRadius: 1).fill()
-                    if c.live { NSColor.black.setFill(); NSRect(x: r.minX, y: r.minY, width: r.width, height: max(1, r.height * v)).fill() }
-                }
-                x += width(c.bars.count)
-            }
-            return true
-        }
-        img.isTemplate = true
-        icon = img
-    }
+    func redrawIcon() { icon = menuBarIcon(hosts, options, dark: menuBarIsDark()) }
 }

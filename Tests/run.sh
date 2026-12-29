@@ -16,10 +16,10 @@ SNMP_PERSISTENT_DIR="$T" /usr/libexec/snmpd -f -Lf "$T/log" -C -c "$T/snmpd.conf
 SNMPD=$!
 xcrun swiftc -O -swift-version 5 -target arm64-apple-macos15.0 \
   Sources/SNMP.swift Sources/Synology.swift Sources/Keychain.swift Sources/Model.swift Tests/main.swift -o "$T/test"
-if [ -n "$1" ]; then  # optional: folder for a picture of the panel
+if [ -n "$1" ]; then  # optional: folder for pictures, then seconds and settings such as -menuBarColor graph
   echo '[{"name":"NAS","snmp":"127.0.0.1:'$PORT'"},{"name":"A","ssh":[]},{"name":"B","ssh":[]},{"name":"C","ssh":[]}]' > "$T/hosts.json"
   OUTPOST_CONFIG="$T/hosts.json" OUTPOST_SNMP='{"user":"monitor","auth":"testauth123","priv":"testpriv123"}' \
-    "build/Outpost.app/Contents/MacOS/Outpost" --snapshot "$1" 18 &
+    "build/Outpost.app/Contents/MacOS/Outpost" --snapshot "$@" &
   APP=$!
 fi
 "$T/test" $PORT || { tail -5 "$T/log"; exit 1; }

@@ -175,10 +175,12 @@ struct Panel: View {
                     }.frame(width: 380)
                 }
             }
+            if store.showOptions { MenuBarSettings(store: store) }
             HStack {
                 Toggle("Open at login", isOn: Binding(get: { store.opensAtLogin }, set: { store.setOpensAtLogin($0) }))
                     .toggleStyle(.checkbox)
                 Spacer()
+                Button("Menu bar") { store.showOptions.toggle() }
                 Button("Edit machines") { NSWorkspace.shared.open([Store.configURL], withApplicationAt: URL(fileURLWithPath: "/System/Applications/TextEdit.app"), configuration: .init()) }
                 Button("Reload") { store.reload() }
                 Button("Quit") { NSApp.terminate(nil) }
@@ -208,7 +210,12 @@ final class Delegate: NSObject, NSApplicationDelegate {
     }
     let s = Store.shared
     save(Panel(store: s).background(Color(nsColor: .windowBackgroundColor)), "panel.png")
-    save(Image(nsImage: s.icon).padding(4).background(.white).scaleEffect(1), "icon.png")
+    save(VStack(spacing: 0) {
+        Image(nsImage: menuBarIcon(s.hosts, s.options, dark: false)).foregroundStyle(.black).padding(6).background(.white)
+        Image(nsImage: menuBarIcon(s.hosts, s.options, dark: true)).foregroundStyle(.white).padding(6).background(.black)
+    }.scaleEffect(2).frame(width: 520, height: 130), "icon.png")
+    s.showOptions = true
+    save(Panel(store: s).background(Color(nsColor: .windowBackgroundColor)), "options.png")
     for h in s.hosts {
         let x = h.sample
         print(h.config.name, h.status, "cpu", percent(x?.cpu), "avg of last 5", percent(h.cpuHistory.isEmpty ? nil : h.cpuHistory.suffix(5).reduce(0, +) / Double(min(5, h.cpuHistory.count))),
