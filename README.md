@@ -72,6 +72,14 @@ the range you are looking at as one file, with times in your time zone.
 
 Only the names of programs are read, never their arguments, which can hold passwords.
 
+## Keep it open
+
+<img src="docs/pinned.png" width="300" alt="The pinned panel as a narrow window with one column">
+
+Click the pin in the panel to keep it open as a window beside your other programs. Make it narrower or
+wider to change the number of columns. It stays in front of other windows unless you untick that, and
+opens again in the same place with the app until you close it.
+
 ## Menu bar
 
 | Bars | Lines | Numbers |

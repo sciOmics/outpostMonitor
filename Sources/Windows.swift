@@ -8,9 +8,12 @@ import SwiftUI
     private(set) var open: [String: NSWindow] = [:]
 
     /// - Parameter size: for a window that can be resized. Without it, the window follows its contents.
-    func show(_ id: String, title: String, size: NSSize? = nil, _ view: () -> some View) {
+    func show(_ id: String, title: String, size: NSSize? = nil, active: Bool = true, _ view: () -> some View) {
         if open[id] == nil {
-            let w = NSWindow(contentViewController: NSHostingController(rootView: view()))
+            let c = NSHostingController(rootView: view())
+            // Otherwise a window the user has resized would go back to the size of its contents.
+            if size != nil { c.sizingOptions = [.minSize] }
+            let w = NSWindow(contentViewController: c)
             w.title = title
             w.styleMask = size == nil ? [.titled, .closable, .miniaturizable] : [.titled, .closable, .miniaturizable, .resizable]
             if let size { w.setContentSize(size) }
@@ -19,10 +22,34 @@ import SwiftUI
             w.center()
             open[id] = w
         }
+        guard active else { open[id]?.orderFrontRegardless(); return }
         NSApp.activate(ignoringOtherApps: true)
         open[id]?.makeKeyAndOrderFront(nil)
     }
+
+    /// The panel as a window. It opens again with the app, where it was, until it is closed.
+    /// - Parameter active: false when the app opens it by itself, so it does not take over the keyboard.
+    func panel(active: Bool = true) {
+        let new = open["panel"] == nil, store = Store.shared
+        let fit = new ? NSHostingView(rootView: Panel(store: store)).fittingSize : .zero
+        show("panel", title: "Outpost Monitor", size: fit, active: active) { PinnedPanel(store: store) }
+        guard new, let w = open["panel"] else { return }
+        w.setFrameUsingName(Self.frameName)
+        // The screen it was on may be gone.
+        if !NSScreen.screens.contains(where: { $0.visibleFrame.intersection(w.frame).width > 80 && $0.visibleFrame.contains(NSPoint(x: w.frame.midX, y: w.frame.maxY - 10)) }) { w.setContentSize(fit); w.center() }
+        w.setFrameAutosaveName(Self.frameName)
+        keepInFront(store.pinInFront)
+        UserDefaults.standard.set(true, forKey: "panelPinned")
+    }
+    private static let frameName = "PinnedPanel"
+    func reopenPanel() { if UserDefaults.standard.bool(forKey: "panelPinned") { panel(active: false) } }
+    func keepInFront(_ on: Bool) { open["panel"]?.level = on ? .floating : .normal }
     func close(_ id: String) { open[id]?.close() }
+    /// Only asked when the user closes it. Quitting closes windows too, and then the panel should come back.
+    func windowShouldClose(_ w: NSWindow) -> Bool {
+        if w === open["panel"] { UserDefaults.standard.set(false, forKey: "panelPinned") }
+        return true
+    }
     /// Forgets the window, so that its view stops updating.
     func windowWillClose(_ n: Notification) {
         guard let w = n.object as? NSWindow, let id = open.first(where: { $0.value === w })?.key else { return }

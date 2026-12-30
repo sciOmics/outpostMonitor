@@ -211,6 +211,10 @@ final class Store: ObservableObject {
     @Published var table = Table.menuBar
     /// Machines whose cards are expanded in the panel.
     @Published var expanded: Set<String> = []
+    /// Whether the pinned panel stays in front of other windows.
+    @Published var pinInFront = UserDefaults.standard.object(forKey: "panelInFront") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(pinInFront, forKey: "panelInFront"); let on = pinInFront; MainActor.assumeIsolated { Windows.shared.keepInFront(on) } }
+    }
     /// Days of history to keep; 0 is off.
     @Published var keepDays = UserDefaults.standard.object(forKey: "historyDays") as? Int ?? 30 { didSet { UserDefaults.standard.set(keepDays, forKey: "historyDays") } }
     /// Nil in tests, unless they name a folder.

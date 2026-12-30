@@ -225,35 +225,77 @@ struct HostCard: View {
     }
 }
 
+/// The machines' cards, dealt out over columns.
+struct Cards: View {
+    @ObservedObject var store: Store
+    let columns: Int
+    /// Of one column; nil fills the space there is.
+    var width: CGFloat?
+    var body: some View {
+        HStack(alignment: .top, spacing: 8) {
+            ForEach(0..<columns, id: \.self) { c in
+                VStack(spacing: 8) {
+                    ForEach(Array(store.hosts.enumerated()).filter { $0.offset % columns == c }.map(\.element)) { HostCard(host: $0, options: store.options, expanded: $store.expanded) }
+                }.frame(width: width).frame(maxWidth: .infinity)
+            }
+        }
+    }
+}
+
+struct SettingsButton: View {
+    var body: some View { Button { Windows.shared.settings() } label: { Image(systemName: "gearshape") }.help("Settings").accessibilityLabel("Settings") }
+}
+struct NoMachines: View {
+    var body: some View { VStack(spacing: 8) { Text("No machines yet").foregroundStyle(.secondary); Button("Add machine…") { Windows.shared.add() } }.padding(24).frame(width: 300) }
+}
+
+/// What a click on the menu bar icon shows.
 struct Panel: View {
     @ObservedObject var store: Store
+    @Environment(\.dismiss) private var dismiss
+    static let column = 380.0
     /// Automatic is two columns from four machines up, so the panel fits a laptop screen.
     private var columns: Int { min(store.options.columns == 0 ? (store.hosts.count > 3 ? 2 : 1) : store.options.columns, max(1, store.hosts.count)) }
     private var tallest: Double { (NSScreen.main?.visibleFrame.height ?? 900) - 70 }
     var body: some View {
         VStack(spacing: 8) {
             if let e = store.configError { Text(e).font(.system(size: 11)).foregroundStyle(.red) }
-            if store.hosts.isEmpty {
-                VStack(spacing: 8) { Text("No machines yet").foregroundStyle(.secondary); Button("Add machine…") { Windows.shared.add() } }.padding(24).frame(width: 300)
-            }
+            if store.hosts.isEmpty { NoMachines() }
             // Scrolls when it is taller than the screen.
-            ScrollView {
-                HStack(alignment: .top, spacing: 8) {
-                    ForEach(0..<columns, id: \.self) { c in
-                        VStack(spacing: 8) {
-                            ForEach(Array(store.hosts.enumerated()).filter { $0.offset % columns == c }.map(\.element)) { HostCard(host: $0, options: store.options, expanded: $store.expanded) }
-                        }.frame(width: 380)
-                    }
-                }
-            }.scrollBounceBehavior(.basedOnSize).frame(maxHeight: tallest).fixedSize(horizontal: true, vertical: true)
+            ScrollView { Cards(store: store, columns: columns, width: Self.column) }
+                .scrollBounceBehavior(.basedOnSize).frame(maxHeight: tallest).fixedSize(horizontal: true, vertical: true)
             HStack {
                 Spacer()
-                Button { Windows.shared.settings() } label: { Image(systemName: "gearshape") }.help("Settings").accessibilityLabel("Settings")
+                Button { dismiss(); Windows.shared.panel() } label: { Image(systemName: "pin") }.help("Keep open as a window").accessibilityLabel("Keep open as a window")
+                SettingsButton()
                 Button("Quit") { NSApp.terminate(nil) }
             }.controlSize(.small).font(.system(size: 11))
         }
         .padding(10)
         .fixedSize(horizontal: true, vertical: false)
+    }
+}
+
+/// The same cards in a window that can stay beside other programs. Its width decides the number of columns.
+struct PinnedPanel: View {
+    @ObservedObject var store: Store
+    static func columns(_ width: Double, _ machines: Int) -> Int { min(max(1, machines), max(1, Int((width - 12) / (Panel.column + 8)))) }
+    var body: some View {
+        VStack(spacing: 8) {
+            if let e = store.configError { Text(e).font(.system(size: 11)).foregroundStyle(.red) }
+            if store.hosts.isEmpty { NoMachines().frame(maxHeight: .infinity) } else {
+                GeometryReader { g in
+                    ScrollView { Cards(store: store, columns: Self.columns(g.size.width + 20, store.hosts.count)) }.scrollBounceBehavior(.basedOnSize)
+                }
+            }
+            HStack {
+                Toggle("Stay in front of other windows", isOn: $store.pinInFront)
+                Spacer()
+                SettingsButton()
+            }.controlSize(.small).font(.system(size: 11))
+        }
+        .padding(10)
+        .frame(minWidth: Panel.column + 20, maxWidth: .infinity, minHeight: 180, maxHeight: .infinity)
     }
 }
 
@@ -265,6 +307,7 @@ final class Delegate: NSObject, NSApplicationDelegate {
             $0 != .current && $0.bundleURL == Bundle.main.bundleURL && $0.processIdentifier < getpid()
         }) { NSApp.terminate(nil); return }
         Store.shared.begin()
+        if !Store.testing { Windows.shared.reopenPanel() }
         // `OutpostMonitor --test-alert`: show an alert after a moment, as the Test button does.
         if CommandLine.arguments.contains("--test-alert") {
             DispatchQueue.main.asyncAfter(deadline: .now() + 2) { Store.shared.alerts.sendTest() }
@@ -312,6 +355,8 @@ final class Delegate: NSObject, NSApplicationDelegate {
     // Expanded cards, without changing the saved choice.
     s.expanded = Set(s.hosts.prefix(1).map(\.config.name))
     if s.options.click == .expand { save(Panel(store: s).background(Color(nsColor: .windowBackgroundColor)), "panel-expanded.png") }
+    save(PinnedPanel(store: s).frame(width: 400, height: 640).background(Color(nsColor: .windowBackgroundColor)), "pinned.png")
+    save(PinnedPanel(store: s).frame(width: 1240, height: 420).background(Color(nsColor: .windowBackgroundColor)), "pinned-wide.png")
     for k in NewMachine.Kind.allCases {
         let m = AddModel(s)
         m.new.kind = k; m.new.name = "Render box"
