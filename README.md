@@ -19,6 +19,8 @@ Two rules guide what it does:
 1. **It only reads.** It never changes, restarts or stops anything on a machine.
 2. **Nothing is installed** on the machines it watches.
 
+It also collects nothing about you: see [Privacy](#privacy).
+
 How it reads them:
 
 - **Linux and macOS** are read over one SSH connection per machine, with your existing keys.
@@ -200,6 +202,42 @@ A Synology NAS is asked once a second, or every 2 seconds at the slowest pace. W
 not been measured.
 
 To use less, choose a slower **Update every** in Settings.
+
+## Privacy
+
+**Nothing is collected.** There is no telemetry, no analytics, no crash reporting, no account and no check for updates.
+The app connects only to the machines in your list, and to a server you are adding. The author gets nothing.
+
+**On the machines it watches**
+
+- It only reads. It changes no settings, saves no files, needs no administrator rights and never uses `sudo`.
+  The NAS is only ever sent requests to read. Everything it runs over SSH is in [one script](Resources/collector.sh).
+- Of programs, services and containers it reads the names, their state and what they use, never their arguments,
+  logs or files.
+- Your servers will show its SSH logins in their own logs, like any other login.
+- Reading only is how the app behaves, not a limit on your SSH key. For a stricter setup, give it an account
+  on the server that can do little else.
+- The one exception is the terminal button: what you type in that terminal is up to you.
+
+**On your computer**
+
+| What | macOS | Ubuntu |
+| --- | --- | --- |
+| Machine list, with addresses and user names | `~/.config/outpost-monitor` | the same |
+| History and events, for as long as you choose | `~/Library/Application Support/Outpost Monitor` | `~/.local/state/outpost-monitor` |
+| Settings | `~/Library/Preferences/io.github.sciomics.outpost-monitor.plist` | `~/.config/outpost-monitor` |
+| NAS logins | your keychain, as "Outpost SNMP" | your keyring |
+
+- History holds numbers, such as CPU use. Events can name a machine, service or container. The programs you see in
+  the app are not saved.
+- These files are not encrypted by the app. Backups or syncing you have set up may copy them.
+- Your SSH keys are used by the system's own `ssh`. The app never reads or copies them.
+- When you add a server and choose to trust its key, that key is added to your `known_hosts` file.
+
+To erase everything, turn off **Open at login** and remove your machines in Settings, which also deletes the NAS logins.
+Then quit the app and delete the folders in the table. On a Mac, this deletes the settings:
+
+    defaults delete io.github.sciomics.outpost-monitor
 
 ## Good to know
 
