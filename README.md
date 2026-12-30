@@ -46,6 +46,9 @@ You get a notification when a machine has not answered for a minute, and another
 Machines that drop out together are announced together, and nothing is sent while the Mac itself has no
 network or has just woken up. Turn alerts off, or mute single machines, under **Options**.
 
+If notifications are not allowed for the app in System Settings, it shows alerts in the corner of the
+screen instead, and they stay until you click them.
+
 ## Good to know
 
 - A refused login is never retried automatically, so fail2ban and similar tools are not triggered.
@@ -64,7 +67,8 @@ network or has just woken up. Turn alerts off, or mute single machines, under **
 | `Resources/collector.sh` | Script run on Linux and macOS machines; read-only |
 | `Sources/Monitor.swift` | Connections and retries |
 | `Sources/MenuBar.swift` | Menu bar icon and its options |
-| `Sources/Alerts.swift` | Offline notifications |
+| `Sources/Alerts.swift` | When to alert, and sending it |
+| `Sources/Banner.swift` | The app's own on-screen alert |
 | `Sources/SNMP.swift` | SNMPv3 client |
 | `Sources/Synology.swift` | Turns Synology counters into rates |
 | `Sources/App.swift` | The panel |

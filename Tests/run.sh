@@ -16,7 +16,7 @@ SNMP_PERSISTENT_DIR="$T" /usr/libexec/snmpd -f -Lf "$T/log" -C -c "$T/snmpd.conf
   -I usmConf,usmUser,usmStats,snmpEngine,vacm_conf,vacm_vars,pass,pass_persist,snmpv3mibs udp:127.0.0.1:$PORT &
 SNMPD=$!
 xcrun swiftc -O -swift-version 5 -target arm64-apple-macos15.0 \
-  Sources/SNMP.swift Sources/Synology.swift Sources/Keychain.swift Sources/Model.swift Sources/Alerts.swift Tests/main.swift -o "$T/test"
+  Sources/SNMP.swift Sources/Synology.swift Sources/Keychain.swift Sources/Model.swift Sources/Alerts.swift Sources/Banner.swift Tests/main.swift -o "$T/test"
 if [ -n "$1" ]; then  # optional: folder for pictures, then seconds and settings such as -menuBarColor graph
   echo '[{"name":"NAS","snmp":"127.0.0.1:'$PORT'"},{"name":"A","ssh":[]},{"name":"B","ssh":[]},{"name":"C","ssh":[]}]' > "$T/hosts.json"
   OUTPOST_CONFIG="$T/hosts.json" OUTPOST_SNMP='{"user":"monitor","auth":"testauth123","priv":"testpriv123"}' \

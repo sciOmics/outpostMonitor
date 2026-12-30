@@ -189,8 +189,15 @@ struct OptionsView: View {
                         }
                     }
                 }
-                if alerts.blocked {
-                    GridRow { Text("macOS is blocking these. Allow them in System Settings > Notifications > Outpost Monitor.").foregroundStyle(.orange).gridCellColumns(2) }
+                GridRow {
+                    Color.clear.frame(width: 1, height: 1)
+                    HStack {
+                        Button("Test") { alerts.sendTest() }
+                        if alerts.blocked {
+                            Text("Notifications are off for this app, so alerts stay in the corner of the screen until clicked. To change that: System Settings > Notifications.")
+                                .foregroundStyle(.secondary).frame(width: 240, alignment: .leading).fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
                 }
             }
         }

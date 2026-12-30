@@ -56,7 +56,9 @@ final class Alerts: NSObject, ObservableObject, UNUserNotificationCenterDelegate
     @Published var muted = Set(UserDefaults.standard.stringArray(forKey: "offlineAlertsMuted") ?? []) {
         didSet { UserDefaults.standard.set(Array(muted), forKey: "offlineAlertsMuted") }
     }
+    /// Notifications are not allowed for this app, so `banner` shows alerts instead.
     @Published var blocked = false
+    let banner = Banner()
 
     private var tracker = OfflineTracker(), timer: Timer?, online = true
     private let path = NWPathMonitor()
@@ -88,10 +90,19 @@ final class Alerts: NSObject, ObservableObject, UNUserNotificationCenterDelegate
         "\(ListFormatter.localizedString(byJoining: names)) \(names.count == 1 ? "is" : "are") \(what)"
     }
 
+    func sendTest() { send("This is a test alert", "Offline machines are announced like this.") }
+
+    /// Asks macOS each time, and falls back to `banner`, so an alert is never silently lost.
     private func send(_ title: String, _ body: String) {
-        let c = UNMutableNotificationContent()
-        c.title = title; c.body = body; c.sound = .default
-        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: UUID().uuidString, content: c, trigger: nil))
+        let center = UNUserNotificationCenter.current()
+        let fallback = { DispatchQueue.main.async { self.blocked = true; self.banner.show(title, body) } }
+        center.getNotificationSettings { s in
+            guard s.authorizationStatus == .authorized || s.authorizationStatus == .provisional else { fallback(); return }
+            DispatchQueue.main.async { self.blocked = false }
+            let c = UNMutableNotificationContent()
+            c.title = title; c.body = body; c.sound = .default
+            center.add(UNNotificationRequest(identifier: UUID().uuidString, content: c, trigger: nil)) { if $0 != nil { fallback() } }
+        }
     }
 
     func userNotificationCenter(_ c: UNUserNotificationCenter, willPresent n: UNNotification) async -> UNNotificationPresentationOptions { [.banner, .sound] }

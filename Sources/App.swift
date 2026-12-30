@@ -2,7 +2,6 @@
 import AppKit
 import ServiceManagement
 import SwiftUI
-import UserNotifications
 
 func bytes(_ v: Double) -> String {
     var v = v, i = 0
@@ -195,15 +194,11 @@ struct Panel: View {
 
 final class Delegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ n: Notification) {
-        // `OutpostMonitor --notification-status`: say whether macOS allows notifications, then quit.
-        if CommandLine.arguments.contains("--notification-status") {
-            UNUserNotificationCenter.current().getNotificationSettings { s in
-                print(["not asked", "denied", "allowed", "provisional"][min(3, s.authorizationStatus.rawValue)]); fflush(stdout)
-                DispatchQueue.main.async { NSApp.terminate(nil) }
-            }
-            return
-        }
         Store.shared.begin()
+        // `OutpostMonitor --test-alert`: show an alert after a moment, as the Test button does.
+        if CommandLine.arguments.contains("--test-alert") {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { Store.shared.alerts.sendTest() }
+        }
         // `OutpostMonitor --snapshot <folder> [seconds]`: save the panel and icon as images, then quit.
         let a = CommandLine.arguments
         if let i = a.firstIndex(of: "--snapshot"), i + 1 < a.count {
@@ -224,6 +219,10 @@ final class Delegate: NSObject, NSApplicationDelegate {
         Image(nsImage: menuBarIcon(s.hosts, s.options, dark: false)).foregroundStyle(.black).padding(6).background(.white)
         Image(nsImage: menuBarIcon(s.hosts, s.options, dark: true)).foregroundStyle(.white).padding(6).background(.black)
     }.scaleEffect(2).frame(width: 520, height: 130), "icon.png")
+    let b = Banner()
+    b.items = [.init(title: "Desktop and NAS are back online", body: ""), .init(title: "Desktop and NAS are offline", body: "No answer for over a minute.")]
+    save(BannerView(banner: b).padding(20), "banner.png")
+    s.alerts.blocked = true
     s.showOptions = true
     save(Panel(store: s).background(Color(nsColor: .windowBackgroundColor)), "options.png")
     for h in s.hosts {
