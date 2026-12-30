@@ -58,7 +58,7 @@ The key must not need a passphrase prompt, and the host must already be in `know
 
 ## A closer look
 
-Click a machine, or its ⓘ, to open its window. It lists the programs that use the most CPU, memory
+Click a machine, or its **…**, to open its window. It lists the programs that use the most CPU, memory
 or GPU memory, its Docker or Podman containers with the CPU and memory each uses, its health, its
 history, and what happened.
 
@@ -99,6 +99,9 @@ Only the names of programs and services are read, never their arguments, which c
 ## Keep it open
 
 <img src="docs/pinned.png" width="300" alt="The pinned panel as a narrow window with one column">
+
+Drag the panel by any empty part to move it out of the way. It opens under its icon again the next time,
+unless you tick **Remember where I drag the panel** in Settings.
 
 Click the pin in the panel to keep it open as a window beside your other programs. Make it narrower or
 wider to change the number of columns. It stays in front of other windows unless you untick that, and
@@ -177,6 +180,7 @@ screen instead, and they stay until you click them.
 | `Sources/SNMP.swift` | SNMPv3 client |
 | `Sources/Synology.swift` | Turns Synology counters into rates |
 | `Sources/App.swift` | The panel |
+| `Sources/PanelMover.swift` | Dragging the panel |
 | `Sources/Settings.swift` | The Settings window |
 | `Sources/Colors.swift` | Menu bar colors |
 | `Sources/LoginItem.swift` | Opening at login, with a file in `~/Library/LaunchAgents` |

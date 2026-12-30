@@ -200,6 +200,8 @@ struct SettingsView: View {
                 }.pickerStyle(.segmented).fixedSize()
                 Picker("Clicking a machine", selection: $store.options.click) { ForEach(ClickAction.allCases) { Text($0.title).tag($0) } }
                     .pickerStyle(.segmented).fixedSize()
+                Toggle("Remember where I drag the panel", isOn: $store.remembersPlace)
+                    .help("Off: it opens under its menu bar icon every time")
             }
             section("Machines") {
                 Picker("Machines", selection: $store.table) { ForEach(Store.Table.allCases) { Text($0.rawValue).tag($0) } }

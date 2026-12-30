@@ -113,7 +113,7 @@ struct HostCard: View {
                         } else if host.status == .live, let s = host.sample {
                             Text("up \(duration(s.uptime))").foregroundStyle(.secondary)
                         }
-                        Image(systemName: isOpen ? "info.circle.fill" : "info.circle").foregroundStyle(isOpen ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.secondary)).font(.system(size: 11))
+                        Image(systemName: "ellipsis").foregroundStyle(isOpen ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.secondary)).font(.system(size: 12, weight: .semibold)).frame(height: 13)
                     }
                     .contentShape(Rectangle())
                 }
@@ -349,6 +349,7 @@ struct Panel: View {
             }.controlSize(.small).font(.system(size: 11))
         }
         .padding(10)
+        .background(PanelWindowFinder())
         .fixedSize(horizontal: true, vertical: false)
     }
 }
