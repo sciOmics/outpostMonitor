@@ -27,11 +27,11 @@ enum Graph: String, CaseIterable, Identifiable {
 
 /// A part of a machine's card in the panel. Warnings, such as a degraded RAID, always show.
 enum PanelItem: String, CaseIterable, Identifiable {
-    case cpu, memory, gpu, disk, space, network
+    case cpu, memory, gpu, disk, space, network, upkeep
     var id: String { rawValue }
-    var title: String { self == .network ? "Network and load" : Graph(rawValue: rawValue)!.title }
-    var short: String { self == .network ? "NET" : Graph(rawValue: rawValue)!.short }
-    func available(_ s: Sample) -> Bool { self == .network || Graph(rawValue: rawValue)!.value(s) != nil }
+    var title: String { self == .network ? "Network and load" : self == .upkeep ? "Health and upkeep" : Graph(rawValue: rawValue)!.title }
+    var short: String { self == .network ? "NET" : self == .upkeep ? "HLT" : Graph(rawValue: rawValue)!.short }
+    func available(_ s: Sample) -> Bool { self == .upkeep ? s.upkeep != nil || !s.drives.isEmpty : self == .network || Graph(rawValue: rawValue)!.value(s) != nil }
 }
 
 enum BarColor: String, CaseIterable, Identifiable {
@@ -114,6 +114,12 @@ struct MenuBarOptions {
     func shows(_ i: PanelItem, _ machine: String) -> Bool { !(panelHidden[machine] ?? []).contains(i) }
     mutating func set(_ i: PanelItem, _ machine: String, _ on: Bool) {
         if on { panelHidden[machine]?.remove(i) } else { panelHidden[machine, default: []].insert(i) }
+    }
+
+    /// Gives one machine's choices to another name. What was chosen earlier for a machine of that
+    /// name is kept where this one has no choice of its own.
+    mutating func rename(_ old: String, _ new: String) {
+        hidden.rename(old, new); collapsed.rename(old, new); labels.rename(old, new); graphs.rename(old, new); panelHidden.rename(old, new)
     }
 
     private static func save<T: RawRepresentable>(_ v: [String: Set<T>], _ key: String) where T.RawValue == String {

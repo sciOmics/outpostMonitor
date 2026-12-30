@@ -6,9 +6,13 @@ import SwiftUI
 final class HostMonitor: ObservableObject, Identifiable {
     enum Status: Equatable { case connecting, live, needsSetup, offline(String), denied(String) }
     let id = UUID()
-    let config: HostConfig
+    /// Only the name changes while connected.
+    @Published fileprivate(set) var config: HostConfig
     @Published var status = Status.connecting
     @Published var sample: Sample?
+    /// Limits it is over, and containers that stopped. Set by `Alerts`, so they show for as long as the alert lasts.
+    @Published var problems: [String] = []
+    var warnings: [String] { (sample?.warnings ?? []) + problems }
     @Published var cpuHistory: [Double] = []
     @Published var ioHistory: [Double] = []
     /// What is typed into the SNMP form; cleared once saved.
@@ -250,6 +254,7 @@ final class Store: ObservableObject {
         }
         reload()
         if !Self.testing {
+            alerts.show = { [weak self] name, p in if let h = self?.hosts.first(where: { $0.config.name == name }), h.problems != p { h.problems = p } }
             alerts.log = { [weak self] in if let self, self.keepDays > 0 { self.history?.log($0, $1) } }
             history?.prune(days: keepDays)
             pruner = .scheduledTimer(withTimeInterval: 86400, repeats: true) { [weak self] _ in if let self { self.history?.prune(days: self.keepDays) } }
@@ -265,6 +270,7 @@ final class Store: ObservableObject {
     }
 
     func reload() {
+        let before = hosts.map(\.config)
         hosts.forEach { $0.stop() }
         if Self.testing, CommandLine.arguments.contains("--demo") { hosts = Demo.machines(); if let h = history { Demo.history(h) }; redrawIcon(); return }
         do {
@@ -274,6 +280,11 @@ final class Store: ObservableObject {
                 try Data("[\n]\n".utf8).write(to: Self.configURL)
             }
             let configs = try JSONDecoder().decode([HostConfig].self, from: Data(contentsOf: Self.configURL))
+            // A machine renamed in the file: the same connection, under a name that was not there before.
+            for c in configs where !before.contains(where: { $0.name == c.name }) {
+                var same = c
+                if let old = before.first(where: { b in same.name = b.name; return b == same && !configs.contains { $0.name == b.name } }) { carry(old.name, c.name) }
+            }
             hosts = configs.map { HostMonitor($0) }
             configError = nil
         } catch {
@@ -311,6 +322,26 @@ final class Store: ObservableObject {
         hosts.removeAll { $0.id == h.id }
         if let a = h.config.snmp, !hosts.contains(where: { $0.config.snmp == a }) { Keychain.delete(a) }
         redrawIcon()
+    }
+
+    /// Gives a machine another name, with its settings and history. Returns what went wrong, if anything.
+    func rename(_ h: HostMonitor, to name: String) -> String? {
+        let old = h.config.name, new = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if new == old { return nil }
+        if let p = NewMachine.problem(renaming: old, to: new, taken: hosts.map(\.config.name)) { return p }
+        do {
+            let file = Self.configURL.resolvingSymlinksInPath()
+            try MachineList.renaming(Data(contentsOf: file), old, new).write(to: file, options: .atomic)
+        } catch { return "Could not save hosts.json: \(error.localizedDescription)" }
+        h.config.name = new
+        carry(old, new)
+        redrawIcon()
+        return nil
+    }
+
+    private func carry(_ old: String, _ new: String) {
+        options.rename(old, new); expanded.rename(old, new); alerts.rename(old, new); history?.rename(old, new)
+        MainActor.assumeIsolated { Windows.shared.renamed(old, new) }
     }
 
     /// Moves a machine one place and saves the order in hosts.json. Connections stay as they are.

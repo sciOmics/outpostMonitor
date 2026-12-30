@@ -79,7 +79,7 @@ struct HostCard: View {
     /// What a collapsed machine still says when something is wrong.
     private var trouble: String? {
         switch host.status {
-        case .live: host.sample.flatMap { $0.warnings.first }
+        case .live: host.warnings.first
         case .connecting: nil
         case .offline: "Offline"
         case .denied: "Can't connect"
@@ -104,18 +104,19 @@ struct HostCard: View {
                 Button(action: click) {
                     HStack(spacing: 6) {
                         Circle().fill(host.color).frame(width: 7, height: 7)
-                        Text(host.config.name).font(.headline)
+                        Text(host.config.name).font(.headline).lineLimit(1)
+                        if host.status == .live { marks }
                         Spacer()
                         if isCollapsed {
                             if let trouble { Text(trouble).foregroundStyle(host.color == .gray ? AnyShapeStyle(.secondary) : AnyShapeStyle(.red)).lineLimit(1) }
                         } else if host.status == .live, let s = host.sample {
                             Text("up \(duration(s.uptime))").foregroundStyle(.secondary)
                         }
-                        Image(systemName: options.click == .window ? "chevron.right" : isOpen ? "chevron.up" : "chevron.down").foregroundStyle(.tertiary).font(.system(size: 9, weight: .semibold))
+                        Image(systemName: isOpen ? "info.circle.fill" : "info.circle").foregroundStyle(isOpen ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.secondary)).font(.system(size: 11))
                     }
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain).help("Show programs, containers and history")
+                .buttonStyle(.plain).help(isOpen ? "Hide details" : "Details: programs, containers, health and history")
                 if host.config.ssh != nil, !isCollapsed { TerminalButton(config: host.config).buttonStyle(.plain).foregroundStyle(.secondary) }
             }
             if !isCollapsed {
@@ -133,6 +134,13 @@ struct HostCard: View {
         .font(.system(size: 11))
         .padding(10)
         .background(RoundedRectangle(cornerRadius: 8).fill(.primary.opacity(0.05)))
+    }
+
+    /// Red for something wrong, orange for something to do. What it is appears on hover, and below when the card is open.
+    @ViewBuilder private var marks: some View {
+        let w = host.warnings, n = shows(.upkeep) ? host.sample?.upkeep?.notes ?? [] : []
+        if !w.isEmpty { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.red).help(w.joined(separator: "\n")).accessibilityLabel("Warning: \(w.joined(separator: ", "))") }
+        if !n.isEmpty { Image(systemName: "wrench.adjustable.fill").foregroundStyle(.orange).help(n.joined(separator: "\n")).accessibilityLabel("To do: \(n.joined(separator: ", "))") }
     }
 
     private func problem(_ title: String, _ detail: String?) -> some View {
@@ -226,7 +234,13 @@ struct HostCard: View {
     }
 
     @ViewBuilder private func stats(_ s: Sample) -> some View {
-        ForEach(s.warnings, id: \.self) { Text($0).foregroundStyle(.red).fontWeight(.medium) }
+        ForEach(host.warnings, id: \.self) { Text($0).foregroundStyle(.red).fontWeight(.medium) }
+        if shows(.upkeep) {
+            if let n = s.upkeep?.notes, !n.isEmpty {
+                Text(n.joined(separator: " · ")).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+            }
+            if let d = driveSummary(s.drives) { Text(d).foregroundStyle(.secondary) }
+        }
         if shows(.cpu) {
             Sparkline(values: host.cpuHistory)
             Meter(label: "CPU", value: s.cpu, detail: "\(s.cores) cores" + (s.temp.map { " · \(Int($0))°C" } ?? ""))
@@ -255,6 +269,8 @@ struct HostCard: View {
         }
     }
 }
+
+struct Tight: LabelStyle { func makeBody(configuration c: Configuration) -> some View { HStack(alignment: .firstTextBaseline, spacing: 4) { c.icon; c.title } } }
 
 /// The machines' cards, dealt out over columns.
 struct Cards: View {
@@ -414,7 +430,8 @@ final class Delegate: NSObject, NSApplicationDelegate {
     for h in s.hosts {
         let x = h.sample
         print(h.config.name, h.status, "cpu", percent(x?.cpu), "avg of last 5", percent(h.cpuHistory.isEmpty ? nil : h.cpuHistory.suffix(5).reduce(0, +) / Double(min(5, h.cpuHistory.count))),
-              "readings", h.cpuHistory.count, "mem", percent(x?.memFraction), "rx", x?.rx ?? -1, "io", x?.volumeIO.map { "\($0.name) r=\(bytes($0.read ?? -1)) w=\(bytes($0.write ?? -1)) busy=\(percent($0.busy))" } ?? [], "disks", x?.disks.map { "\($0.mount)=\(percent($0.fraction))" } ?? [])
+              "readings", h.cpuHistory.count, "mem", percent(x?.memFraction), "rx", x?.rx ?? -1, "io", x?.volumeIO.map { "\($0.name) r=\(bytes($0.read ?? -1)) w=\(bytes($0.write ?? -1)) busy=\(percent($0.busy))" } ?? [], "disks", x?.disks.map { "\($0.mount)=\(percent($0.fraction))" } ?? [],
+              "drives", x?.drives.map { "\($0.name) \($0.trouble ?? "ok") \($0.temp ?? -1) bad=\($0.badSectors ?? -1) life=\($0.life ?? -1)" } ?? [], "upkeep", x?.upkeep?.notes ?? [], "containers with use", x?.containers.filter { $0.cpu != nil }.count ?? 0)
     }
 }
 

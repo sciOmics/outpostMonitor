@@ -40,6 +40,21 @@ struct SettingsView: View {
         Binding(get: { !alerts.muted.contains(n) }, set: { on in if on { alerts.muted.remove(n) } else { alerts.muted.insert(n) } })
     }
 
+    private static func hasHealth(_ s: Sample) -> Bool { !s.arrays.isEmpty || !s.drives.isEmpty || !s.containers.isEmpty || s.upkeep?.failed != nil }
+
+    private func rename(_ h: HostMonitor) {
+        let a = NSAlert(), f = NSTextField(frame: NSRect(x: 0, y: 0, width: 230, height: 24))
+        f.stringValue = h.config.name
+        a.messageText = "Rename \(h.config.name)"
+        a.informativeText = "Its settings and history move to the new name. If there is history under that name already, both are kept."
+        a.accessoryView = f; a.window.initialFirstResponder = f
+        a.addButton(withTitle: "Rename"); a.addButton(withTitle: "Cancel")
+        while a.runModal() == .alertFirstButtonReturn {
+            guard let e = store.rename(h, to: f.stringValue) else { return }
+            a.informativeText = e
+        }
+    }
+
     private func remove(_ h: HostMonitor) {
         let a = NSAlert(), n = h.config.name
         a.messageText = "Remove \(n) from Outpost Monitor?"
@@ -76,7 +91,7 @@ struct SettingsView: View {
                     }
                 case .alerts:
                     title("Offline", "Offline alerts", names.map(alert))
-                    title("Health", "Alerts about RAID and containers", having { !$0.arrays.isEmpty || !$0.containers.isEmpty }.map(health))
+                    title("Health", "Alerts about drives, containers and services", having(Self.hasHealth).map(health))
                     ForEach(Limit.allCases) { l in Text(l.short).fixedSize().help("\(l.title): alert at or above this. Empty means no alert.") }
                 }
                 Text("Order")
@@ -103,8 +118,8 @@ struct SettingsView: View {
                         }
                     case .alerts:
                         Toggle("Alert me when \(n) is offline", isOn: alert(n))
-                        if let s = h.sample, s.arrays.isEmpty, s.containers.isEmpty { missing("RAID and containers", n) } else {
-                            Toggle("Alert me about RAID and containers of \(n)", isOn: health(n))
+                        if let s = h.sample, !Self.hasHealth(s) { missing("Drives, containers and services", n) } else {
+                            Toggle("Alert me about drives, containers and services of \(n)", isOn: health(n))
                         }
                         ForEach(Limit.allCases) { l in
                             if let s = h.sample, l.values(s).isEmpty { missing(l.title, n) } else {
@@ -191,13 +206,14 @@ struct SettingsView: View {
                     .pickerStyle(.segmented).fixedSize().labelsHidden()
                 machines.disabled(store.table == .alerts && !alerts.enabled)
                 if store.table == .alerts {
-                    Text("Temperatures and memory must stay at the limit for 3 minutes, disks for one. Clear a limit to switch it off. Health covers RAID and containers.")
+                    Text("Temperatures and memory must stay at the limit for 3 minutes, disks for one. Clear a limit to switch it off. Health covers RAID, NAS drives, containers and services that fail.")
                         .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
                 HStack {
                     Button("Add machine…") { Windows.shared.add() }
+                    Menu("Rename") { ForEach(store.hosts) { h in Button(h.config.name + "…") { rename(h) } } }.fixedSize().disabled(store.hosts.isEmpty)
                     Menu("Remove") { ForEach(store.hosts) { h in Button(h.config.name + "…") { remove(h) } } }.fixedSize().disabled(store.hosts.isEmpty)
-                    Button("Edit machine list") { NSWorkspace.shared.open([Store.configURL], withApplicationAt: URL(fileURLWithPath: "/System/Applications/TextEdit.app"), configuration: .init()) }
+                    Button("Edit list") { NSWorkspace.shared.open([Store.configURL], withApplicationAt: URL(fileURLWithPath: "/System/Applications/TextEdit.app"), configuration: .init()) }
                     Button("Reload") { store.reload() }.help("Read the machine list again and reconnect")
                 }
             }

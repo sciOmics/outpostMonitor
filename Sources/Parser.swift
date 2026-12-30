@@ -11,13 +11,16 @@ struct Parser {
     // Listed less often than the rest, so the last list is kept.
     private var programs: [Program] = [], newPrograms: [Program] = [], gpuPrograms: [Program] = [], newGPUPrograms: [Program] = []
     private var containers: [Container] = [], newContainers: [Container]?
+    private struct Use { var at: Double, cpu: Double, memory: Double, share: Double? }
+    private var use: [String: Use] = [:]
+    private var upkeep: Upkeep?, newUpkeep: Upkeep?
 
     mutating func feed(_ line: String) -> Sample? {
         let f = line.split(separator: " ").map(String.init)
         func num(_ i: Int) -> Double { i < f.count ? Double(f[i]) ?? 0 : 0 }
         switch f.first {
         case "@begin":
-            cur = Sample(); netNow = (0, 0); newDisks = []; cpuNow = nil; ioNow = [:]; newPrograms = []; newGPUPrograms = []; newContainers = nil
+            cur = Sample(); netNow = (0, 0); newDisks = []; cpuNow = nil; ioNow = [:]; newPrograms = []; newGPUPrograms = []; newContainers = nil; newUpkeep = nil
         case "cpu":
             // user nice system idle iowait irq softirq steal; guest time is already in user.
             let v = (1...8).map(num), total = v.reduce(0, +)
@@ -53,6 +56,17 @@ struct Parser {
         case "container":
             let p = line.dropFirst("container ".count).split(separator: "|", maxSplits: 2, omittingEmptySubsequences: false).map(String.init)
             if p.count == 3 { newContainers?.append(Container(name: p[2], state: p[0], status: p[1])) }
+        case "cuse" where f.count >= 5:
+            // CPU time in millionths of a second; a container that restarted counts from zero again.
+            let name = f[4], old = use[name], at = num(1), time = num(2) - (old?.cpu ?? 0), passed = at - (old?.at ?? at)
+            use[name] = Use(at: at, cpu: num(2), memory: max(0, num(3)), share: passed > 0 && time >= 0 ? min(1, time / 1e6 / passed / Double(max(1, cur.cores))) : nil)
+        case "upkeep": newUpkeep = Upkeep()
+        case "restart": newUpkeep?.restart = Array(f.dropFirst())
+        case "updates": newUpkeep?.updates = Int(num(1)); newUpkeep?.security = Int(num(2))
+        case "services": newUpkeep?.failed = []
+        case "failed" where f.count >= 3:
+            let s = FailedService(name: f[2], program: f.count > 3 ? f[3] : nil, since: num(1) > 0 ? num(1) : nil), listed = newUpkeep?.failed ?? []
+            newUpkeep?.failed = listed + [s]
         case "@end":
             if let n = cpuNow, let p = cpuPrev, n.total > p.total {
                 cur.cpu = min(1, max(0, (n.busy - p.busy) / (n.total - p.total)))
@@ -72,6 +86,13 @@ struct Parser {
             // Nil when they were not listed this time, or could not be.
             if let c = newContainers { containers = c }
             if !newPrograms.isEmpty { programs = newPrograms; gpuPrograms = newGPUPrograms }
+            if var u = newUpkeep { u.failed = u.failed ?? upkeep?.failed; upkeep = u }
+            cur.upkeep = upkeep
+            // A reading that has stopped coming is not shown as if it were live.
+            containers = containers.map { c in
+                let u = c.state == "running" ? use[c.name].flatMap { cur.uptime - $0.at < 20 ? $0 : nil } : nil
+                var c = c; c.cpu = u?.share; c.memory = u?.memory; return c
+            }
             cur.disks = disks; cur.containers = containers; cur.programs = programs; cur.gpuPrograms = gpuPrograms
             return cur
         default: break

@@ -85,6 +85,51 @@ final class HistoryStore {
         }
     }
 
+    /// Moves a machine's readings and events to another name. If there are readings under that name already, both are kept.
+    func rename(_ old: String, _ new: String) {
+        if minutes[old] != nil, let m = minutes[new] { write(new, m) }
+        minutes.rename(old, new)
+        let from = folder(old), to = folder(new)
+        queue.async { [root] in
+            let fm = FileManager.default
+            if from.path != to.path, fm.fileExists(atPath: from.path) {
+                // Names that differ only in capitals are the same folder on most Macs.
+                if from.path.lowercased() == to.path.lowercased() || !fm.fileExists(atPath: to.path) { Foundation.rename(from.path, to.path) } else {
+                    for f in (try? fm.contentsOfDirectory(at: from, includingPropertiesForKeys: nil)) ?? [] {
+                        let t = to.appendingPathComponent(f.lastPathComponent)
+                        if !fm.fileExists(atPath: t.path) { try? fm.moveItem(at: f, to: t) }
+                        else if Self.isDay(f), let a = try? String(contentsOf: f, encoding: .utf8), let b = try? String(contentsOf: t, encoding: .utf8),
+                                (try? Data(Self.merged(a, b).utf8).write(to: t, options: .atomic)) != nil { try? fm.removeItem(at: f) }
+                    }
+                    if (try? fm.contentsOfDirectory(atPath: from.path))?.isEmpty == true { try? fm.removeItem(at: from) }
+                }
+            }
+            let events = root.appendingPathComponent("events.csv")
+            guard let text = try? String(contentsOf: events, encoding: .utf8) else { return }
+            let lines = text.split(separator: "\n").enumerated().map { i, l -> String in
+                let c = Self.cells(String(l))
+                return i > 0 && c.count == 3 && c[1] == old ? [c[0], Self.quoted(new), Self.quoted(c[2])].joined(separator: ",") : String(l)
+            }
+            try? Data((lines.joined(separator: "\n") + "\n").utf8).write(to: events, options: .atomic)
+        }
+    }
+    private static func isDay(_ f: URL) -> Bool { f.lastPathComponent.range(of: #"^\d{4}-\d\d-\d\d\.csv$"#, options: .regularExpression) != nil }
+
+    /// Two files of the same day as one, in order of time. Columns are matched by name.
+    static func merged(_ a: String, _ b: String) -> String {
+        var rows: [String: String] = [:]
+        for text in [a, b] {
+            var lines = text.split(separator: "\n"); guard !lines.isEmpty else { continue }
+            let names = lines.removeFirst().split(separator: ",").map(String.init), columns = Metric.allCases.map { names.firstIndex(of: $0.rawValue) }
+            for l in lines {
+                let c = l.split(separator: ",", omittingEmptySubsequences: false).map(String.init)
+                guard time(c[0]) != nil else { continue }
+                rows[c[0]] = ([c[0]] + columns.map { i in i.flatMap { $0 < c.count ? c[$0] : nil } ?? "" }).joined(separator: ",")
+            }
+        }
+        return header + rows.sorted { $0.key < $1.key }.map { $0.value + "\n" }.joined()
+    }
+
     /// Deletes readings and events older than `days`. Only files this app named are touched.
     func prune(days: Int, now: Double = Date().timeIntervalSince1970) {
         guard days > 0 else { return }
@@ -92,7 +137,7 @@ final class HistoryStore {
             let fm = FileManager.default, oldest = Self.utc(now - Double(days) * 86400)
             for dir in (try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? [] {
                 for f in (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
-                where f.lastPathComponent.range(of: #"^\d{4}-\d\d-\d\d\.csv$"#, options: .regularExpression) != nil && f.lastPathComponent.prefix(10) < oldest.prefix(10) {
+                where Self.isDay(f) && f.lastPathComponent.prefix(10) < oldest.prefix(10) {
                     try? fm.removeItem(at: f)
                 }
             }

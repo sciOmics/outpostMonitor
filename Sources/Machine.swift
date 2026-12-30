@@ -5,7 +5,7 @@ import SwiftUI
 
 /// What is chosen in a machine's window, and the history it shows.
 final class MachineModel: ObservableObject {
-    enum Tab: String, CaseIterable, Identifiable { case programs = "Programs", containers = "Containers", history = "History", events = "Events"; var id: String { rawValue } }
+    enum Tab: String, CaseIterable, Identifiable { case programs = "Programs", containers = "Containers", health = "Health", history = "History", events = "Events"; var id: String { rawValue } }
     enum Order: String, CaseIterable, Identifiable { case cpu = "CPU", memory = "Memory", gpu = "GPU memory"; var id: String { rawValue } }
     enum Span: String, CaseIterable, Identifiable {
         case day = "24 hours", week = "7 days", month = "30 days"
@@ -14,8 +14,10 @@ final class MachineModel: ObservableObject {
         /// About 170 to 290 points, whatever the span.
         var bucket: Double { switch self { case .day: 300; case .week: 3600; case .month: 14400 } }
     }
+    enum ContainerOrder: String, CaseIterable, Identifiable { case state = "Status", cpu = "CPU", memory = "Memory"; var id: String { rawValue } }
     let name: String
     @Published var tab: Tab?
+    @Published var containerOrder = ContainerOrder.state
     @Published var order = Order.cpu
     @Published var span = Span.day { didSet { load() } }
     @Published var hover: Date?
@@ -79,6 +81,7 @@ struct MachineDetail: View {
             switch $0 {
             case .programs: host.sample.map { !$0.programs.isEmpty } ?? (host.config.ssh != nil)
             case .containers: !(host.sample?.containers.isEmpty ?? true)
+            case .health: host.sample.map { $0.upkeep != nil || !$0.drives.isEmpty || !$0.arrays.isEmpty } ?? false
             default: true
             }
         }
@@ -93,12 +96,13 @@ struct MachineDetail: View {
                 Spacer()
                 if host.config.ssh != nil { Button("Open terminal") { Windows.shared.terminal(host.config) } }
             }
-            ForEach(host.sample?.warnings ?? [], id: \.self) { Text($0).foregroundStyle(.red).fontWeight(.medium) }
+            ForEach(host.warnings, id: \.self) { Text($0).foregroundStyle(.red).fontWeight(.medium) }
             Picker("Show", selection: Binding(get: { tab }, set: { model.tab = $0 })) { ForEach(tabs) { Text($0.rawValue).tag($0) } }
                 .pickerStyle(.segmented).labelsHidden().fixedSize()
             switch tab {
             case .programs: programs
             case .containers: containers
+            case .health: health
             case .history: history
             case .events: events
             }
@@ -155,18 +159,103 @@ struct MachineDetail: View {
 
     private var containers: some View {
         func rank(_ c: Container) -> Int { c.trouble != nil ? 0 : c.state == "running" ? 1 : 2 }
-        return ScrollView {
-            Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 5) {
-                ForEach((host.sample?.containers ?? []).sorted { (rank($0), $0.name) < (rank($1), $1.name) }) { c in
+        let order = model.containerOrder
+        let list = (host.sample?.containers ?? []).sorted { a, b in
+            switch order {
+            case .state: (rank(a), a.name) < (rank(b), b.name)
+            case .cpu: (a.cpu ?? -1, b.name) > (b.cpu ?? -1, a.name)
+            case .memory: (a.memory ?? -1, b.name) > (b.memory ?? -1, a.name)
+            }
+        }
+        return VStack(alignment: .leading, spacing: 8) {
+            Picker("Sort by", selection: $model.containerOrder) { ForEach(MachineModel.ContainerOrder.allCases) { Text($0.rawValue).tag($0) } }.pickerStyle(.segmented).fixedSize()
+            ScrollView {
+                Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 5) {
                     GridRow {
-                        HStack(spacing: 6) {
-                            Circle().fill(rank(c) == 0 ? Color.red : rank(c) == 1 ? .green : .gray).frame(width: 7, height: 7)
-                            Text(c.name).lineLimit(1).truncationMode(.middle)
-                        }.frame(maxWidth: .infinity, alignment: .leading)
-                        Text(c.status).foregroundStyle(rank(c) == 0 ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
-                    }.accessibilityElement(children: .combine)
+                        Text("Container").frame(maxWidth: .infinity, alignment: .leading)
+                        Text("CPU").gridColumnAlignment(.trailing)
+                        Text("Memory").gridColumnAlignment(.trailing)
+                        Text("Status")
+                    }.foregroundStyle(.secondary)
+                    ForEach(list) { c in
+                        GridRow {
+                            HStack(spacing: 6) {
+                                Circle().fill(rank(c) == 0 ? Color.red : rank(c) == 1 ? .green : .gray).frame(width: 7, height: 7)
+                                Text(c.name).lineLimit(1).truncationMode(.middle)
+                            }
+                            Text(c.cpu.map { String(format: "%.1f%%", $0 * 100) } ?? "–").fontWeight(order == .cpu ? .medium : .regular)
+                            Text(c.memory.map(bytes) ?? "–").fontWeight(order == .memory ? .medium : .regular)
+                            Text(c.status).foregroundStyle(rank(c) == 0 ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary)).lineLimit(1)
+                        }.monospacedDigit().accessibilityElement(children: .combine)
+                    }
+                }.padding(.trailing, 12)
+            }
+            Text("CPU is the share of the whole machine. Updated every 6 seconds, status every 30.").font(.system(size: 11)).foregroundStyle(.secondary)
+        }
+    }
+
+    // MARK: Health
+
+    private func block(_ title: String, @ViewBuilder _ content: () -> some View) -> some View { VStack(alignment: .leading, spacing: 5) { Text(title).fontWeight(.semibold); content() } }
+    private func state(_ ok: Bool, _ s: String) -> some View {
+        Label { Text(s).fixedSize(horizontal: false, vertical: true) } icon: { Image(systemName: ok ? "checkmark.circle.fill" : "exclamationmark.triangle.fill").foregroundStyle(ok ? .green : .orange) }.labelStyle(Tight())
+    }
+
+    private var health: some View {
+        let s = host.sample ?? Sample()
+        return ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                if let u = s.upkeep { upkeep(u) }
+                if !s.drives.isEmpty { drives(s.drives) }
+                if !s.arrays.isEmpty {
+                    block("RAID") { ForEach(s.arrays, id: \.name) { a in state(!a.fault, "\(a.name): \(a.state ?? "healthy")") } }
                 }
-            }.padding(.trailing, 12)
+            }.padding(.trailing, 12).frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    @ViewBuilder private func upkeep(_ u: Upkeep) -> some View {
+        if host.config.snmp != nil { block("DSM") { state(!u.system, u.system ? "An update is ready. Install it in DSM: Control Panel → Update & Restore." : "Up to date, or DSM has not checked.") } } else {
+            block("Restart") { state(u.restart == nil, u.restart.map { "Needed" + ($0.isEmpty ? "" : ", for \($0.joined(separator: ", "))") } ?? "Not needed") }
+            block("Updates") {
+                if let n = u.updates { state(u.security == 0, n == 0 ? "None waiting" : "\(n) waiting, \(u.security) of them for security") } else { Text("This machine does not say. Only Ubuntu does.").foregroundStyle(.secondary) }
+            }
+            if let f = u.failed {
+                block("Failed services and jobs") {
+                    if f.isEmpty { state(true, "None") } else {
+                        Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 5) {
+                            ForEach(f.sorted { ($0.since ?? 0) > ($1.since ?? 0) }) { x in
+                                GridRow {
+                                    state(false, x.name + (x.program.map { " (\($0))" } ?? "")).textSelection(.enabled)
+                                    Text(x.since.map { Date(timeIntervalSince1970: $0).formatted(date: .abbreviated, time: .shortened) } ?? "").foregroundStyle(.secondary).monospacedDigit()
+                                }
+                            }
+                        }
+                        Text("The machine keeps these until it restarts, or until you run systemctl reset-failed there. For your own jobs, add --user.")
+                            .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                    }
+                }
+            }
+        }
+    }
+
+    private func drives(_ d: [Drive]) -> some View {
+        block("Drives") {
+            Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 5) {
+                GridRow {
+                    Text("Drive").frame(maxWidth: .infinity, alignment: .leading); Text("Health"); Text("Temperature").gridColumnAlignment(.trailing); Text("Bad sectors").gridColumnAlignment(.trailing)
+                    if d.contains(where: { $0.life != nil }) { Text("Life left").gridColumnAlignment(.trailing) }
+                }.foregroundStyle(.secondary)
+                ForEach(d) { x in
+                    GridRow {
+                        Text("\(x.name)  \(Text(x.model).foregroundStyle(.secondary))").lineLimit(1)
+                        Text(x.trouble ?? "Healthy").foregroundStyle(x.trouble == nil ? AnyShapeStyle(.primary) : AnyShapeStyle(.red))
+                        Text(x.temp.map { "\(Int($0))°C" } ?? "–")
+                        Text(x.badSectors.map { "\($0)" } ?? "–").foregroundStyle((x.badSectors ?? 0) > 0 ? AnyShapeStyle(.orange) : AnyShapeStyle(.primary))
+                        if d.contains(where: { $0.life != nil }) { Text(x.life.map { "\($0)%" } ?? "–") }
+                    }.monospacedDigit().accessibilityElement(children: .combine)
+                }
+            }
         }
     }
 
@@ -226,7 +315,7 @@ struct MachineDetail: View {
 
     private var events: some View {
         Group {
-            if model.events.isEmpty { Text("Nothing has happened yet. Outages, limits, RAID and container problems are listed here.").foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity) } else {
+            if model.events.isEmpty { Text("Nothing has happened yet. Outages, limits, and problems with drives, containers and services are listed here.").foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity) } else {
                 ScrollView {
                     Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 5) {
                         ForEach(model.events) { e in

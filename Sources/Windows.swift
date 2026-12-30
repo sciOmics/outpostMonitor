@@ -64,5 +64,11 @@ import SwiftUI
         do { if !NSWorkspace.shared.open(try TerminalSession.write(c.name, ssh)) { throw CocoaError(.executableNotLoadable) } } catch { NSAlert(error: error).runModal() }
     }
     func add() { show("add", title: "Add Machine") { AddMachineView(store: .shared) { Windows.shared.close("add") } } }
+    func renamed(_ old: String, _ new: String) {
+        guard let w = open["machine \(old)"] else { return }
+        w.close()
+        // The list has the new name once this update is done.
+        DispatchQueue.main.async { self.machine(new) }
+    }
     func machine(_ name: String) { show("machine \(name)", title: name, size: NSSize(width: 640, height: 560)) { MachineView(store: .shared, name: name) } }
 }

@@ -38,7 +38,8 @@ final class SynologyReader {
     private var cpu = RateGroup(), net = RateGroup(), volumeRates = RateGroup(), driveRates = RateGroup()
     private var refreshAt = 0.0
     private var cores = 0, ports: [Int: String] = [:], volumeNames: [Int: String] = [:], driveNames: [Int: String] = [:]
-    private var volumes: [Disk] = [], arrays: [DiskArray] = []
+    private var volumes: [Disk] = [], arrays: [DiskArray] = [], drives: [Drive] = [], upkeep: Upkeep?
+    private var updateAskedAt: Double?
 
     private static let ucd = "1.3.6.1.4.1.2021", syno = "1.3.6.1.4.1.6574"
     private static let volumeIO = syno + ".102.1.1", driveIO = syno + ".101.1.1", ifX = "1.3.6.1.2.1.31.1.1.1"
@@ -71,7 +72,7 @@ final class SynologyReader {
         s.load = [1, 2, 3].map { String(format: "%.2f", n("\(u).10.1.5.\($0)") / 100) }.joined(separator: "  ")
         s.uptime = n("1.3.6.1.2.1.25.1.1.0") / 100
         s.temp = v[Self.syno + ".1.2.0"]?.double
-        s.disks = volumes; s.arrays = arrays
+        s.disks = volumes; s.arrays = arrays; s.drives = drives; s.upkeep = upkeep
 
         let rx = try client.column(Self.ifX + ".6"), tx = try client.column(Self.ifX + ".10")
         let counters = Dictionary(uniqueKeysWithValues: ports.map { ($1, [rx[$0]?.double ?? 0, tx[$0]?.double ?? 0]) })
@@ -107,6 +108,13 @@ final class SynologyReader {
         driveNames = try client.column(Self.driveIO + ".2").compactMapValues { v in
             v.string.flatMap { n in ["synoboot", "loop", "md", "dm-", "ram", "zram"].contains { n.hasPrefix($0) } ? nil : n }
         }
+        drives = try readDrives()
+        // The NAS may ask Synology's server for this, so once an hour is enough.
+        if updateAskedAt.map({ SNMPClient.now - $0 > 3600 }) ?? true {
+            updateAskedAt = SNMPClient.now
+            let state = try client.get([Self.syno + ".1.5.4.0"]).values.first?.double
+            upkeep = state.map { Upkeep(system: $0 == 1) }
+        }
         let raid = Self.syno + ".3.1.1"
         let names = try client.column(raid + ".2"), status = try client.column(raid + ".3")
         let free = try client.column(raid + ".4"), total = try client.column(raid + ".5")
@@ -122,6 +130,25 @@ final class SynologyReader {
                 volumes.append(Disk(mount: name, total: t, used: t - f, avail: f))
             }
         }
+    }
+
+    /// Health as DSM's Storage Manager shows it. Models and versions differ in what they offer.
+    private func readDrives() throws -> [Drive] {
+        let t = Self.syno + ".2.1.1"
+        let ids = try client.column(t + ".2"), names = try client.column(t + ".12"), models = try client.column(t + ".3")
+        let status = try client.column(t + ".5"), health = try client.column(t + ".13")
+        let temps = try client.column(t + ".6"), bad = try client.column(t + ".9"), life = try client.column(t + ".11")
+        return ids.sorted { $0.key < $1.key }.compactMap { i, id in
+            let name = [names[i]?.string, id.string].compactMap { $0?.trimmingCharacters(in: .whitespaces) }.first { !$0.isEmpty }
+            guard let name else { return nil }
+            func number(_ c: [Int: SNMPValue]) -> Int? { c[i]?.double.map { Int($0) } }
+            return Drive(name: name, model: (models[i]?.string ?? "").trimmingCharacters(in: .whitespaces), trouble: Self.driveTrouble(status: number(status), health: number(health)),
+                         temp: temps[i]?.double.flatMap { $0 > 0 ? $0 : nil }, badSectors: number(bad).flatMap { $0 >= 0 ? $0 : nil }, life: number(life).flatMap { (0...100).contains($0) ? $0 : nil })
+        }
+    }
+    static func driveTrouble(status: Int?, health: Int?) -> String? {
+        switch health { case 4: return "FAILING"; case 3: return "CRITICAL"; case 2: return "health warning"; default: break }
+        switch status { case 5: return "CRASHED"; case 4: return "system partition failed"; default: return nil }
     }
 
     /// Some models call their volumes "dm-1" or "md3". Both tables list the volumes in the same

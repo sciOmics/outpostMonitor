@@ -31,6 +31,13 @@ struct NewMachine: Equatable {
         return nil
     }
 
+    /// What is wrong with a new name for a machine that is in the list, or nil.
+    static func problem(renaming old: String, to new: String, taken: [String]) -> String? {
+        if trim(new).isEmpty { return "Give it a name." }
+        if taken.contains(where: { $0 != old && $0.caseInsensitiveCompare(trim(new)) == .orderedSame }) { return "There already is a machine named \(trim(new))." }
+        return nil
+    }
+
     var config: HostConfig {
         let n = Self.trim(name), a = Self.trim(address), u = Self.trim(user), p = Self.trim(port), k = Self.trim(key)
         switch kind {
