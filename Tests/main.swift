@@ -45,6 +45,46 @@ check("offline since launch stays quiet", play(&t, 0, 300, ["a": false, "b": tru
 t = OfflineTracker(); _ = play(&t, 0, 20, up); _ = play(&t, 20, 100, ["a": false, "b": true])
 check("muting while offline sends nothing", play(&t, 100, 200, ["b": true]) + play(&t, 200, 220, up) == [])
 
+// Reading a Linux machine: two looks, 2 seconds apart.
+var parser = Parser()
+func look(_ text: String) -> Sample { text.split(separator: "\n").compactMap { parser.feed(String($0)) }.last ?? Sample() }
+_ = look("@begin\ncpu 0 0 0 0 0 0 0 0\ncores 4\nuptime 100.00 1\nio nvme0n1 1000000 0 500\ndisk 100 50 50 /\ncontainers\ncontainer running|Up 2 days (healthy)|web\ncontainer exited|Exited (0) 3 days ago|old job\n@end")
+let linux = look("@begin\ncpu 50 0 50 100 0 0 0 0\ncores 4\nuptime 102.00 1\nio nvme0n1 5000000 2000000 1500\nio sdb 1 1 1\nproc 200.0 2048 3 my worker\ngproc 100 llama\ngproc 50 llama\narray md0 ok\narray md1 DEGRADED\n@end")
+check("Linux drive speeds", linux.driveIO.first?.read == 2_000_000 && linux.driveIO.first?.write == 1_000_000 && linux.driveIO.first?.busy == 0.5, linux.driveIO)
+check("a new drive has no speed yet", linux.driveIO.last?.name == "sdb" && linux.driveIO.last?.read == nil && linux.ioTotal == 3_000_000)
+check("program with a space, as a share of all cores", linux.programs == [Program(name: "my worker", cpu: 0.5, memory: 2_097_152, count: 3)], linux.programs)
+check("GPU programs are added up", linux.gpuPrograms == [Program(name: "llama", cpu: nil, memory: 150 * mb, count: 2)], linux.gpuPrograms)
+check("containers are kept between lists", linux.containers.map(\.name) == ["web", "old job"] && linux.containers[1].state == "exited", linux.containers)
+check("no containers left", look("@begin\nuptime 104 1\ncontainers\n@end").containers.isEmpty)
+check("software RAID", linux.warnings == ["md1: DEGRADED"], linux.warnings)
+
+// Problem alerts, one tick every 5 seconds.
+var watch = ContainerWatch(), tracker = ProblemTracker()
+func at(temp: Double = 50, containers: [Container] = [], arrays: [DiskArray] = [], limit: Int = 90) -> Sample { var s = Sample(); s.temp = temp; s.containers = containers; s.arrays = arrays; return s }
+func run(_ from: Int, _ to: Int, _ s: Sample?, limit: Int = 90) -> [String] {
+    stride(from: from, to: to, by: 5).flatMap { now in
+        tracker.tick(Double(now), s.map { ["pc": Problems.conditions($0, limits: { $0 == .cpuTemp ? limit : 0 }, health: true, containers: &watch)] } ?? [:]).map(\.title)
+    }
+}
+check("a short spike is ignored", run(0, 100, at(temp: 95)) + run(100, 200, at()) == [])
+check("lasting heat is announced once", run(200, 700, at(temp: 95)) == ["pc: CPU is at 95°C"])
+check("just under the limit is not over yet", run(700, 1000, at(temp: 87)) == [])
+check("offline keeps the state", run(1000, 1100, nil) == [])
+check("cooling down is announced", run(1100, 1400, at(temp: 70)) == ["pc: CPU is back to 70°C"])
+check("sleep does not count", run(1400, 1500, at(temp: 95)) + run(9000, 9100, at(temp: 95)) == [])
+check("limit 0 is off", run(9100, 9600, at(temp: 99), limit: 0) == [])
+let bad = [DiskArray(name: "Pool 1", state: "DEGRADED", fault: true)]
+check("degraded RAID is announced quickly", run(9600, 9620, at(arrays: bad)) == ["pc: Pool 1 is DEGRADED"])
+check("repairing is not healthy yet", run(9620, 9700, at(arrays: [DiskArray(name: "Pool 1", state: "repairing")])) == [])
+check("repaired", run(9700, 9720, at(arrays: [DiskArray(name: "Pool 1")])) == ["pc: Pool 1 is healthy again"])
+check("a parity check is routine", run(9720, 9800, at(arrays: [DiskArray(name: "Pool 1", state: "checking parity")])) == [])
+let web = Container(name: "web", state: "running", status: "Up 2 days"), gone = Container(name: "web", state: "exited", status: "Exited (1)"), old = Container(name: "old", state: "exited", status: "Exited (0)")
+check("containers that never ran are fine", run(9800, 9900, at(containers: [web, old])) == [])
+check("a container that stops", run(9900, 10000, at(containers: [gone, old])) == ["pc: container web stopped"])
+check("and runs again", run(10000, 10100, at(containers: [web, old])) == ["pc: container web is running again"])
+check("removing a container is no problem", run(10100, 10200, at(containers: [old])) == [])
+check("a container that keeps restarting", run(10200, 10300, at(containers: [Container(name: "x", state: "restarting", status: "Restarting (1)")])) == ["pc: container x is restarting"])
+
 check("volumes named by order", SynologyReader.nameVolumes([1: "md3", 2: "dm-1"], [1: "Volume 2", 2: "Volume 1", 3: "Storage Pool 1"]) == [1: "Volume 2", 2: "Volume 1"])
 check("known volume names are kept", SynologyReader.nameVolumes([1: "/dev/vg1/volume_1", 2: "dm-4"], [1: "Volume 1", 2: "Volume 3"]) == [1: "Volume 1", 2: "Volume 3"])
 check("volumes that do not add up keep their device names", SynologyReader.nameVolumes([1: "md3"], [1: "Volume 1", 2: "Volume 2"]) == [1: "md3"])

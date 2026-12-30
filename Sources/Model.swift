@@ -8,6 +8,16 @@ struct Disk: Identifiable { var mount: String; var total, used, avail: Double; v
     var fraction: Double { used + avail > 0 ? used / (used + avail) : 0 } }
 struct GPU { var util, memUsed, memTotal, temp: Double }
 
+/// Programs with the same name, added up. CPU is a share of the whole machine; for graphics memory it is nil.
+struct Program: Identifiable, Equatable { var name: String; var cpu: Double?; var memory: Double; var count = 1; var id: String { name } }
+struct Container: Identifiable, Equatable {
+    var name: String, state: String, status: String
+    var id: String { name }
+    var trouble: String? { state == "restarting" ? "restarting" : state == "dead" ? "dead" : status.contains("(unhealthy)") ? "unhealthy" : nil }
+}
+/// A RAID volume or pool. `state` is nil when all is well; a parity check is a state, but not a fault.
+struct DiskArray: Equatable { var name: String; var state: String?; var fault = false }
+
 /// One reading. CPU and network need two readings, so they are nil in the first.
 struct Sample {
     var cpu: Double?
@@ -18,8 +28,12 @@ struct Sample {
     var temp: Double?
     var gpus: [GPU] = []
     var disks: [Disk] = []
-    var volumeIO: [DiskIO] = [], driveIO: [DiskIO] = [], warnings: [String] = []
-    var ioTotal: Double? { let v = volumeIO.compactMap { i in i.read.flatMap { r in i.write.map { r + $0 } } }; return v.isEmpty ? nil : v.reduce(0, +) }
+    var volumeIO: [DiskIO] = [], driveIO: [DiskIO] = [], arrays: [DiskArray] = []
+    var programs: [Program] = [], gpuPrograms: [Program] = [], containers: [Container] = []
+    var warnings: [String] {
+        arrays.compactMap { a in a.state.map { "\(a.name): \($0)" } } + containers.compactMap { c in c.trouble.map { "Container \(c.name): \($0)" } }
+    }
+    var ioTotal: Double? { let v = (volumeIO.isEmpty ? driveIO : volumeIO).compactMap { i in i.read.flatMap { r in i.write.map { r + $0 } } }; return v.isEmpty ? nil : v.reduce(0, +) }
     var busiest: Double? { (volumeIO + driveIO).compactMap(\.busy).max() }
     var memFraction: Double { memTotal > 0 ? (memTotal - memAvail) / memTotal : 0 }
 }
