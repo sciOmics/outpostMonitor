@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// png <svg> <folder>: writes every size a macOS icon needs.
+// png <svg> <folder>: writes the icon sizes. 16 and 32 are left out on purpose: macOS puts
+// a gray frame around them, but scales the larger ones down cleanly.
 import AppKit
 let image = NSImage(contentsOfFile: CommandLine.arguments[1])!
-for points in [16, 32, 128, 256, 512] {
+for points in [128, 256, 512] {
     for scale in [1, 2] {
         let px = points * scale
         let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: px, pixelsHigh: px, bitsPerSample: 8, samplesPerPixel: 4,
