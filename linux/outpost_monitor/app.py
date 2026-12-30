@@ -22,6 +22,7 @@ from .monitor import HostMonitor  # noqa: E402
 from .newmachine import terminal_command  # noqa: E402
 from .options import Options  # noqa: E402
 from .panel import CSS, AlertWindow, Panel  # noqa: E402
+from .releases import PAGE, ReleaseChecker  # noqa: E402
 from .snmp import Credentials  # noqa: E402
 from .store import Store  # noqa: E402
 from .tray import Tray  # noqa: E402
@@ -75,6 +76,7 @@ class App(Adw.Application):
         self.alerts = alerts.Alerts(self.store.settings, self.store.statuses, self.store.samples, Gio.NetworkMonitor.get_default().get_network_available,
                                     lambda: time.clock_gettime(time.CLOCK_BOOTTIME), self.notifier.send, self.store.log, self.store.show_problems)
         self.store.on_rename = self.renamed
+        self.releases = ReleaseChecker(self.store.settings, self.loop, self.release_news)
         self.hold()
         if self.demo:
             from . import demo
@@ -89,6 +91,8 @@ class App(Adw.Application):
         self.changed(None)
         if not self.demo:
             GLib.timeout_add_seconds(alerts.INTERVAL, lambda: self.alerts.tick() or True)
+            self.releases.tick()
+            GLib.timeout_add_seconds(3600, lambda: self.releases.tick() or True)
         self.wake = on_wake(self.store.reconnect)
         self.prune()
         GLib.timeout_add_seconds(DAY, lambda: self.prune() or True)
@@ -218,6 +222,19 @@ class App(Adw.Application):
         except GLib.Error as e:
             self.store.error = f"Could not open a terminal: {e.message}"
             self.changed(None)
+
+    def release_news(self):
+        if self.panel:
+            self.panel.show_release()
+        if self.options and self.options.get_visible():
+            self.options.show_release()
+
+    def skip_release(self):
+        self._choose(self.releases.skip)
+        self.release_news()
+
+    def open_release(self, window):
+        Gtk.UriLauncher.new(PAGE).launch(window, None, None)
 
     def machine_closed(self, name):
         self.machines.pop(name, None)

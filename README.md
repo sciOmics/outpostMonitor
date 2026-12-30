@@ -183,6 +183,13 @@ Each machine has its initial, or a short name you choose, and its own graphs. Cl
 If notifications are not allowed for the app in System Settings, it shows alerts in the corner of the
 screen instead, and they stay until you click them. On Ubuntu they open in a small window.
 
+## New versions
+
+Tick **Check for new versions once a day** in Settings, or click **Check now**. If there is one, the panel says so, with a
+link to what changed. Nothing is downloaded or installed for you: get the new code and run the install script again.
+
+Versions are the year, the month and a count: 26.12.1 is the first version of December 2026.
+
 ## What it uses
 
 Processor time, as a share of **one core**, measured over a minute on a handful of computers. Yours will differ.
@@ -205,8 +212,10 @@ To use less, choose a slower **Update every** in Settings.
 
 ## Privacy
 
-**Nothing is collected.** There is no telemetry, no analytics, no crash reporting, no account and no check for updates.
-The app connects only to the machines in your list, and to a server you are adding.
+**Nothing is collected.** There is no telemetry, no analytics, no crash reporting and no account.
+The app connects only to the machines in your list, and to a server you are adding. The one exception is off unless you
+turn it on, or click **Check now**: asking GitHub [whether there is a newer version](#new-versions). That request holds nothing
+about you or your machines, but GitHub sees your IP address, as with any visit.
 
 **On the machines it watches**
 
@@ -254,6 +263,11 @@ Then quit the app and delete the folders in the table. On a Mac, this deletes th
 
 On Ubuntu, `linux/outpost-monitor --demo` runs the app from the repository with made-up machines.
 
+## Contributing
+
+`main` holds released versions, and new work goes to `develop`. See [CONTRIBUTING.md](CONTRIBUTING.md) for the branches,
+tests and releases.
+
 ## Layout
 
 | Path | What it is |
@@ -277,6 +291,8 @@ On Ubuntu, `linux/outpost-monitor --demo` runs the app from the repository with 
 | `Sources/PanelMover.swift` | Dragging the panel |
 | `Sources/Settings.swift` | The Settings window |
 | `Sources/Colors.swift` | Menu bar colors |
+| `Sources/Releases.swift` | Checking for a new version |
+| `Resources/VERSION` | The version of both apps. A release on GitHub has the same number as its tag |
 | `Sources/LoginItem.swift` | Opening at login, with a file in `~/Library/LaunchAgents` |
 | `Sources/Demo.swift` | Made-up machines for the pictures |
 | `docs/make-screenshots.sh` | Remakes the macOS pictures on this page |
@@ -288,6 +304,7 @@ On Ubuntu, `linux/outpost-monitor --demo` runs the app from the repository with 
 | `linux/outpost_monitor/tray.py`, `icon.py` | Top bar icon |
 | `linux/outpost_monitor/panel.py`, `machine.py`, `options.py` | The panel, a machine's window, and Settings |
 | `linux/outpost_monitor/addmachine.py`, `newmachine.py` | Adding and testing a machine |
+| `linux/outpost_monitor/releases.py` | Checking for a new version |
 | `linux/outpost_monitor/desktop.py` | Keyring, notifications, opening at login |
 
 ## License

@@ -17,12 +17,13 @@ FOLDER = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~
 # an entry in menuBarMachineGraphs; panelHidden lists the parts left out of each machine's card;
 # panelCollapsed: machines of which it shows only the name; dismissedMessages: the `keys` of Message, by machine;
 # panelColumns 0 is automatic; historyDays 0 is off; alertLimits holds those that differ from the usual ones;
-# updateEvery: seconds between readings.
+# updateEvery: seconds between readings; the last four are for ReleaseChecker.
 DEFAULTS = {"menuBarColor": "mono", "menuBarColors": {}, "menuBarStyle": "bars", "menuBarGraphs": ["cpu", "memory", "disk"],
             "menuBarHidden": [], "menuBarMachineGraphs": {}, "panelHidden": {},
             "menuBarNamePlace": "beside", "menuBarNameHeat": "off", "menuBarLabels": {}, "panelClick": "window", "panelColumns": 0,
             "panelCollapsed": [], "dismissedMessages": {},
-            "offlineAlerts": True, "offlineAlertsMuted": [], "healthAlertsMuted": [], "alertLimits": {}, "historyDays": 30, "updateEvery": 2}
+            "offlineAlerts": True, "offlineAlertsMuted": [], "healthAlertsMuted": [], "alertLimits": {}, "historyDays": 30, "updateEvery": 2,
+            "checkForUpdates": False, "updateCheckedAt": 0, "updateFound": "", "updateSkipped": ""}
 LONGEST_LABEL = 12
 
 
