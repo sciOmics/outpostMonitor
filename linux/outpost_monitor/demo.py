@@ -4,7 +4,7 @@ import time
 from math import sin
 
 from .model import GPU, Container, Disk, DiskArray, DiskIO, Drive, FailedService, HostConfig, Message, Program, Sample, Upkeep
-from .monitor import HISTORY, HostMonitor
+from .monitor import HostMonitor
 
 MB, GB, TB, DAY = 2**20, 2**30, 2**40, 86400
 
@@ -58,7 +58,7 @@ def laptop(i):
 class DemoHost(HostMonitor):
     def __init__(self, name, make):
         super().__init__(HostConfig(name, **{"snmp": "demo"} if name == "NAS" else {"ssh": ["demo"]}), None, b"", None)
-        for i in range(HISTORY):
+        for i in range(self.history_length()):
             self._accept(make(i))
 
     def start(self):

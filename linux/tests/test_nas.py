@@ -42,6 +42,17 @@ class Logins(unittest.TestCase):
 
 @unittest.skipUnless(PORT, "start this with run.sh")
 class Readings(unittest.TestCase):
+    def test_slow_readings(self):
+        r = reader(self)
+        r.set_pace(10)
+        end = time.monotonic() + 25
+        while time.monotonic() < end:
+            s = r.poll()
+            time.sleep(r.step)
+        self.assertAlmostEqual(s.volume_io[0].read / MB, 100, delta=25)
+        self.assertAlmostEqual(s.cpu, 0.25, delta=0.01)
+        self.assertAlmostEqual(s.rx / MB, 10, delta=2.5)
+
     def test_readings(self):
         r = reader(self)
         end = time.monotonic() + 20

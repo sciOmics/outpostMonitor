@@ -1,6 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import AppKit
+import Combine
 import SwiftUI
+
+/// Tells the cards in one place that a machine has news, but only while they can be seen. The menu bar
+/// panel and covered windows stay in memory, and drawing them for nobody would take most of the app's time.
+final class Updates: ObservableObject {
+    private var missed = false
+    var paused = false { didSet { if !paused, missed { missed = false; objectWillChange.send() } } }
+    func tell() { if paused { missed = true } else { objectWillChange.send() } }
+}
 
 /// Keeps one SSH connection to one machine. Main-thread only.
 final class HostMonitor: ObservableObject, Identifiable {
@@ -20,7 +29,14 @@ final class HostMonitor: ObservableObject, Identifiable {
     @Published var formError: String?
     /// The last minute, for line graphs in the menu bar.
     private(set) var recent: [Sample] = []
-    static let recentLength = 30
+    static var recentLength: Int { 60 / every }
+    /// Seconds between readings.
+    static let choices = [2, 5, 10]
+    static var every = { let e = UserDefaults.standard.integer(forKey: "updateEvery"); return choices.contains(e) ? e : 2 }()
+    /// Seconds between lists of programs and containers' use, as in collector.sh.
+    static var listsEvery: Int { (5 + every) / every * every }
+    let inMenu = Updates(), inWindow = Updates()
+    private var telling: AnyCancellable?
     var onChange: () -> Void = {}
     var onSample: (Sample) -> Void = { _ in }
 
@@ -29,10 +45,14 @@ final class HostMonitor: ObservableObject, Identifiable {
     private var outBuf = Data(), errText = ""
     private var generation = 0, failures = 0
     private var retry: DispatchWorkItem?
-    static let historyLength = 90
+    /// Three minutes.
+    static var historyLength: Int { 180 / every }
 
     /// - Parameter login: an SNMP login to try. Without it, the saved one is used.
-    init(_ config: HostConfig, login: SNMPCredentials? = nil) { self.config = config; self.login = login }
+    init(_ config: HostConfig, login: SNMPCredentials? = nil) {
+        self.config = config; self.login = login
+        telling = objectWillChange.sink { [inMenu, inWindow] in inMenu.tell(); inWindow.tell() }
+    }
     private let login: SNMPCredentials?
     /// What ssh said when it last failed.
     var lastError: String { errText }
@@ -76,7 +96,7 @@ final class HostMonitor: ObservableObject, Identifiable {
         do {
             try p.run()
             process = p; output = out.fileHandleForReading
-            try? input.fileHandleForWriting.write(contentsOf: Store.collector)
+            try? input.fileHandleForWriting.write(contentsOf: Data("every=\(Self.every)\n".utf8) + Store.collector)
             try? input.fileHandleForWriting.close()
         } catch { errText = error.localizedDescription; ended(gen) }
     }
@@ -90,6 +110,12 @@ final class HostMonitor: ObservableObject, Identifiable {
         output?.readabilityHandler = nil
         try? output?.close()
         output = nil
+    }
+
+    /// Readings from now on come at another pace. A NAS is asked from here, so only the others need a new connection.
+    func paceChanged() {
+        cpuHistory = []; ioHistory = []; recent = []
+        if process != nil { start() }
     }
 
     private func receive(_ d: Data, _ gen: Int) {
@@ -130,22 +156,24 @@ final class HostMonitor: ObservableObject, Identifiable {
             let reader = creds.map { SynologyReader(host: String(parts.first ?? ""), port: parts.count == 2 ? UInt16(parts[1]) ?? 161 : 161, credentials: $0) }
             DispatchQueue.main.async {
                 guard self.generation == gen else { return }
+                self.polls = 0
                 if let reader { self.poll(reader, gen) } else { self.status = .needsSetup; self.onChange() }
             }
         }
     }
 
     private func poll(_ reader: SynologyReader, _ gen: Int) {
+        let every = Self.every, step = SynologyReader.step(every)
         queue.async { [weak self] in
+            if reader.every != every { reader.every = every }
             let result = Result { try reader.poll() }
             DispatchQueue.main.async {
                 guard let self, self.generation == gen else { return }
                 switch result {
                 case .success(let s):
-                    // Polled every second to time counter refreshes closely; shown every other time.
+                    if self.polls % (every / step) == 0 { self.accept(s) }
                     self.polls += 1
-                    if self.polls % 2 == 1 { self.accept(s) }
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+                    DispatchQueue.main.asyncAfter(deadline: .now() + Double(step)) { [weak self] in
                         if let self, self.generation == gen { self.poll(reader, gen) }
                     }
                 case .failure(SNMPError.refused(let m)): self.fail(.denied(m))
@@ -191,6 +219,9 @@ final class HostMonitor: ObservableObject, Identifiable {
     }
 }
 
+/// The menu bar icon. Kept apart from `Store`, so that a new icon does not redraw everything else.
+final class MenuBarImage: ObservableObject { @Published var image = NSImage() }
+
 final class Store: ObservableObject {
     static let shared = Store()
     static let testing = CommandLine.arguments.contains("--snapshot")
@@ -206,9 +237,18 @@ final class Store: ObservableObject {
         return d
     }()
 
-    @Published var hosts: [HostMonitor] = []
+    @Published var hosts: [HostMonitor] = [] { didSet { for h in hosts { h.inMenu.paused = !menuIsOpen; h.inWindow.paused = !windowIsSeen } } }
     @Published var configError: String?
-    @Published var icon = NSImage()
+    let icon = MenuBarImage()
+    /// Seconds between readings.
+    @Published var every = HostMonitor.every {
+        didSet {
+            guard every != oldValue else { return }
+            UserDefaults.standard.set(every, forKey: "updateEvery")
+            HostMonitor.every = every
+            hosts.forEach { $0.paceChanged() }
+        }
+    }
     @Published var options = MenuBarOptions() { didSet { redrawIcon() } }
     /// What the machine table in Settings is about.
     enum Table: String, CaseIterable, Identifiable { case menuBar = "Menu bar", panel = "Panel", alerts = "Alerts"; var id: String { rawValue } }
@@ -307,9 +347,23 @@ final class Store: ObservableObject {
         redrawIcon()
     }
 
+    /// Which readings a machine has. The tables in Settings depend on it, and some readings need a moment.
+    private static func kinds(_ s: Sample) -> [Bool] {
+        PanelItem.allCases.map { $0.available(s) } + Graph.allCases.map { $0.value(s) != nil } + Limit.allCases.map { !$0.values(s).isEmpty } + [SettingsView.hasHealth(s)]
+    }
+
     private func connect(_ h: HostMonitor) {
-        h.onChange = { [weak self] in self?.redrawIcon() }
-        h.onSample = { [weak self] s in self?.forgetDismissed(h); if let self, !Self.testing, self.keepDays > 0 { self.history?.add(h.config.name, s) } }
+        var shown = h.status, kinds: [Bool] = []
+        h.onChange = { [weak self, weak h] in
+            guard let self, let h else { return }
+            if h.status != shown { shown = h.status; self.redrawIcon() } else { self.redrawIconSoon() }
+        }
+        h.onSample = { [weak self, weak h] s in guard let self, let h else { return }
+            let k = Self.kinds(s)
+            if k != kinds { kinds = k; self.objectWillChange.send() }
+            self.forgetDismissed(h)
+            if !Self.testing, self.keepDays > 0 { self.history?.add(h.config.name, s) }
+        }
         h.start()
     }
 
@@ -370,6 +424,21 @@ final class Store: ObservableObject {
         } catch { configError = "Could not save the order in hosts.json: \(error.localizedDescription)" }
     }
 
-    func redrawIcon() { icon = menuBarIcon(hosts, options, heat: heat, dark: menuBarIsDark()) }
+    private var redraw: DispatchWorkItem?, redrawnAt = 0.0
+    func redrawIcon() {
+        redraw?.cancel(); redraw = nil
+        redrawnAt = ProcessInfo.processInfo.systemUptime
+        icon.image = menuBarIcon(hosts, options, heat: heat, dark: menuBarIsDark())
+    }
+    /// Machines report one after another, and macOS does a lot of work for each new icon, so there is one for every round.
+    private func redrawIconSoon() {
+        guard redraw == nil else { return }
+        let w = DispatchWorkItem { [weak self] in self?.redrawIcon() }
+        redraw = w
+        DispatchQueue.main.asyncAfter(deadline: .now() + max(0.1, redrawnAt + Double(every) - ProcessInfo.processInfo.systemUptime), execute: w)
+    }
+    /// Whether the menu bar panel, or the pinned one, can be seen.
+    var menuIsOpen = true { didSet { hosts.forEach { $0.inMenu.paused = !menuIsOpen } } }
+    var windowIsSeen = true { didSet { hosts.forEach { $0.inWindow.paused = !windowIsSeen } } }
     func heat(_ h: HostMonitor) -> Heat? { h.sample.flatMap { Limit.hottest($0) { alerts.limit($0, h.config.name) } } }
 }

@@ -25,11 +25,13 @@ fi
 # Side by side, because the readings test has to watch the NAS for a while.
 cd linux/tests
 "$PYTHON" -W error -m unittest test_core & CORE=$!
-"$PYTHON" -W error -m unittest test_nas.Readings & READINGS=$!
+"$PYTHON" -W error -m unittest test_nas.Readings.test_readings & READINGS=$!
+"$PYTHON" -W error -m unittest test_nas.Readings.test_slow_readings & SLOW=$!
 FAILED=0
 "$PYTHON" -W error -m unittest test_nas.Logins || FAILED=1
 wait $CORE || FAILED=1
 wait $READINGS || FAILED=1
+wait $SLOW || FAILED=1
 if [ $FAILED = 1 ]; then echo "FAILED"
 elif [ -z "$SNMPD" ]; then echo "PASSED, but the NAS tests were skipped: snmpd is not installed"
 else echo "ALL PASSED"; fi

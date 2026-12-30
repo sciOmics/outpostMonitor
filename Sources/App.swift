@@ -66,8 +66,24 @@ extension HostMonitor {
     var color: Color { switch status { case .live: .green; case .connecting: .yellow; case .offline, .needsSetup: .gray; case .denied: .red } }
 }
 
-struct HostCard: View {
+struct SetupForm: View {
     @ObservedObject var host: HostMonitor
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Enter the SNMPv3 login you created in DSM. It is saved in your Mac's keychain.")
+                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            TextField("Username", text: $host.form.user)
+            SecureField("Authentication password (SHA)", text: $host.form.auth)
+            SecureField("Privacy password (AES)", text: $host.form.priv)
+            if let e = host.formError { Text(e).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
+            Button("Save and connect") { host.saveForm() }.controlSize(.small)
+        }.textFieldStyle(.roundedBorder)
+    }
+}
+
+struct HostCard: View {
+    let host: HostMonitor
+    @ObservedObject var updates: Updates
     let options: MenuBarOptions
     @ObservedObject var alerts: Alerts
     @Binding var expanded: Set<String>
@@ -130,8 +146,8 @@ struct HostCard: View {
                 case .offline(let m): problem("Offline, retrying", m)
                 case .denied(let m):
                     problem(m, nil)
-                    if host.config.snmp != nil { setupForm }
-                case .needsSetup: setupForm
+                    if host.config.snmp != nil { SetupForm(host: host) }
+                case .needsSetup: SetupForm(host: host)
                 }
             }
         }
@@ -158,18 +174,6 @@ struct HostCard: View {
             Spacer()
             Button("Retry") { host.start() }.controlSize(.small)
         }
-    }
-
-    private var setupForm: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("Enter the SNMPv3 login you created in DSM. It is saved in your Mac's keychain.")
-                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            TextField("Username", text: $host.form.user)
-            SecureField("Authentication password (SHA)", text: $host.form.auth)
-            SecureField("Privacy password (AES)", text: $host.form.priv)
-            if let e = host.formError { Text(e).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
-            Button("Save and connect") { host.saveForm() }.controlSize(.small)
-        }.textFieldStyle(.roundedBorder)
     }
 
     private func list(_ title: String, _ programs: [Program], _ value: @escaping (Program) -> String) -> some View {
@@ -307,9 +311,9 @@ struct Cards: View {
     @ObservedObject var store: Store
     let columns: Int
     private func card(_ h: HostMonitor) -> some View {
-        HostCard(host: h, options: store.options, alerts: store.alerts, expanded: $store.expanded, collapsed: $store.options.collapsed, dismissed: $store.dismissed, names: store.hosts.map(\.config.name))
+        HostCard(host: h, updates: width == nil ? h.inWindow : h.inMenu, options: store.options, alerts: store.alerts, expanded: $store.expanded, collapsed: $store.options.collapsed, dismissed: $store.dismissed, names: store.hosts.map(\.config.name))
     }
-    /// Of one column; nil fills the space there is.
+    /// Of one column, in the menu bar panel; nil fills the window it is in.
     var width: CGFloat?
     var body: some View {
         let place = cardColumns(collapsed: store.hosts.map { store.options.collapsed.contains($0.config.name) }, count: columns)
@@ -469,11 +473,15 @@ final class Delegate: NSObject, NSApplicationDelegate {
     }
 }
 
+struct IconLabel: View {
+    @ObservedObject var icon: MenuBarImage
+    var body: some View { Image(nsImage: icon.image).accessibilityLabel("Outpost Monitor") }
+}
+
 @main struct OutpostApp: App {
     @NSApplicationDelegateAdaptor(Delegate.self) var delegate
-    @ObservedObject var store = Store.shared
     var body: some Scene {
-        MenuBarExtra { Panel(store: store) } label: { Image(nsImage: store.icon).accessibilityLabel("Outpost Monitor") }
+        MenuBarExtra { Panel(store: .shared) } label: { IconLabel(icon: Store.shared.icon) }
             .menuBarExtraStyle(.window)
     }
 }

@@ -15,6 +15,13 @@ _ = g.update(["v": [4_294_967_000]], at: 0, wraps: true); _ = g.update(["v": [4_
 check("32-bit counter wrap", g.update(["v": [104]], at: 10, wraps: true)["v"]?[0] == 60)
 check("holds rate between refreshes", g.update(["v": [104]], at: 12, wraps: true)["v"]?[0] == 60)
 check("falls to zero when idle", g.update(["v": [104]], at: 40, wraps: true)["v"]?[0] == 0)
+// Refreshed every 5 seconds, read every 2 and shown every 10: a burst between two readings still counts.
+var slow = RateGroup()
+let burst: [(Double, Double)] = [(0, 0), (4, 0), (6, 100), (10, 200), (12, 200), (16, 1200), (20, 1300), (22, 1300)]
+let shown = burst.map { at, v in slow.update(["v": [v]], at: at, over: 8)["v"]?[0] }
+check("slow readings: first rate is quick", shown[3] == 25, shown)
+check("slow readings: averaged over the whole time", shown[5] == 25 && shown[6] == 110 && shown[7] == 110, shown)
+check("pace of a NAS", [2, 5, 10].map(SynologyReader.step) == [1, 1, 2])
 check("volume names", SynologyReader.volumeName("/dev/vg1/volume_1") == "Volume 1" && SynologyReader.volumeName("dm-3") == "dm-3")
 
 // Offline alerts, one tick every 5 seconds from `from` to `to`. Returns every announcement.
@@ -262,12 +269,20 @@ do {
     check("recovers from a device restart", try c.get(["1.3.6.1.4.1.6574.1.2.0"]).values.first?.double == 41)
 } catch { check("recovers from a device restart", false, error) }
 
+// Shown every 10 seconds, at the same time as the usual readings below.
+var slowNAS: Sample?, slowError: Error?
+let slowDone = DispatchGroup()
+DispatchQueue.global().async(group: slowDone) {
+    let r = reader("monitor", "testauth123", "testpriv123", port), end = SNMPClient.now + 25
+    r.every = 10
+    do { while SNMPClient.now < end { slowNAS = try r.poll(); Thread.sleep(forTimeInterval: 2) } } catch { slowError = error }
+}
 let r = reader("monitor", "testauth123", "testpriv123", port)
 do {
     var s = try r.poll()
     let t0 = SNMPClient.now
-    var polls = 1
-    while SNMPClient.now - t0 < 17 { Thread.sleep(forTimeInterval: 1); s = try r.poll(); polls += 1 }
+    var polls = 1, rx: [Double] = []
+    while SNMPClient.now - t0 < 17 { Thread.sleep(forTimeInterval: 1); s = try r.poll(); polls += 1; if let v = s.rx { rx.append(v) } }
     let a = SNMPClient.now; _ = try r.poll(); print(String(format: "     one poll takes %.0f ms", (SNMPClient.now - a) * 1000))
     // Polling every second, a 5 s refresh is timed to within about 1 s.
     check("volume 1 read 100 MB/s", near(s.volumeIO.first?.read, 100 * mb, 0.25), s.volumeIO)
@@ -283,7 +298,10 @@ do {
     check("degraded pool warns", s.warnings == ["Storage Pool 1: DEGRADED", "Drive 5: health warning"], s.warnings)
     check("drives", s.drives.count == 5 && s.drives[4] == { var d = Drive(name: "Drive 5", model: "WD120EFBX", trouble: "health warning", temp: 38); d.badSectors = 8; return d }(), s.drives.last as Any)
     check("DSM update", s.upkeep?.notes == ["DSM update ready"], s.upkeep as Any)
-    check("network counts eth0 once", near(s.rx, 10 * mb, 0.25), s.rx as Any)
+    // The usual reading: a refresh between asking for "in" and for "out" makes a single one wrong.
+    check("network counts eth0 once", !rx.isEmpty && near(rx.sorted()[rx.count / 2], 10 * mb, 0.25), rx)
     check("temperature, cores, load", s.temp == 41 && s.cores == 4 && s.load == "1.23  0.98  0.76", s.load)
 } catch { check("polling", false, error) }
+slowDone.wait()
+check("slow NAS readings", near(slowNAS?.volumeIO.first?.read, 100 * mb, 0.25) && near(slowNAS?.cpu, 0.25) && near(slowNAS?.rx, 10 * mb, 0.25), slowError ?? slowNAS?.volumeIO as Any)
 print(failed == 0 ? "ALL PASSED" : "\(failed) FAILED"); exit(failed == 0 ? 0 : 1)

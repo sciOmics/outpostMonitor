@@ -9,7 +9,7 @@ gi.require_version("Adw", "1")
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango  # noqa: E402
 
 from .icon import rgb, rounded  # noqa: E402
-from .monitor import CONNECTING, DENIED, HISTORY, LIVE, NEEDS_SETUP, OFFLINE  # noqa: E402
+from .monitor import CONNECTING, DENIED, LIVE, NEEDS_SETUP, OFFLINE, HostMonitor  # noqa: E402
 from .snmp import Credentials  # noqa: E402
 from .view import HEAT, LEVELS, card_columns, columns, duration, level, messages, percent, points, rows, trouble  # noqa: E402
 
@@ -114,7 +114,7 @@ class Spark(Gtk.DrawingArea):
         c.fill()
         if len(self.values) < 2:
             return
-        line = points(self.values, self.top, HISTORY, w, h)
+        line = points(self.values, self.top, HostMonitor.history_length(), w, h)
         for p in line:
             c.line_to(*p)
         c.set_source_rgb(*BLUE)

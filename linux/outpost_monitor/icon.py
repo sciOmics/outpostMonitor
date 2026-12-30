@@ -6,7 +6,7 @@ import math
 import cairo
 
 from . import resource
-from .monitor import RECENT
+from .monitor import HostMonitor
 from .view import GRAPHS, HEAT, STYLES, color, level, percent, points
 
 HEIGHT, GAP = 18, 5  # the gap is between machines
@@ -82,7 +82,7 @@ def draw(c, cells, at, settings):
                 c.set_source_rgba(*INK, 0.12)
                 c.fill()
                 if len(past) > 1:
-                    line = [(left + px, top + py) for px, py in points(past, 1, RECENT, 22, height, 0.5)]
+                    line = [(left + px, top + py) for px, py in points(past, 1, HostMonitor.recent_length(), 22, height, 0.5)]
                     for p in line:
                         c.line_to(*p)
                     c.set_source_rgb(*paint)

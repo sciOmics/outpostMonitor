@@ -2,6 +2,7 @@
 """The Settings window. Mirrors Settings.swift."""
 from gi.repository import Adw, Gdk, Gtk, Pango
 
+from .monitor import PACES
 from .newmachine import rename_problem
 from .panel import box, label, switch
 from .problems import LIMITS
@@ -67,6 +68,9 @@ class Options(Adw.Window):
         page.add(history)
 
         general = Adw.PreferencesGroup(title="General")
+        pace = self._choice("Update every", "updateEvery", {n: f"{n} seconds" for n in PACES}, app.store.pace_changed)
+        pace.set_subtitle("Slower means less work for every computer")
+        general.add(pace)
         login = Adw.SwitchRow(title="Open at login", active=app.at_login.on)
         login.connect("notify::active", self._login_changed)
         general.add(login)
@@ -80,11 +84,11 @@ class Options(Adw.Window):
             general.set_description("Notifications are off for this app, so alerts open in a window of their own. To change that: Settings > Notifications.")
         page.add(general)
 
-    def _choice(self, title, key, names):
+    def _choice(self, title, key, names, then=lambda: None):
         row = Adw.ComboRow(title=title, model=Gtk.StringList.new(list(names.values())))
         keys = list(names)
         row.set_selected(keys.index(self.settings[key]) if self.settings[key] in keys else 0)
-        row.connect("notify::selected", lambda r, _: self._changed(lambda: self.settings.set(key, keys[r.get_selected()])))
+        row.connect("notify::selected", lambda r, _: self._changed(lambda: (self.settings.set(key, keys[r.get_selected()]), then())))
         return row
 
     def show_colors(self):

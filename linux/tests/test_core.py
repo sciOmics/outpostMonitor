@@ -64,11 +64,25 @@ class SNMP(unittest.TestCase):
 class Rates(unittest.TestCase):
     def test_rates(self):
         g = synology.RateGroup()
-        g.update({"v": [4_294_967_000]}, 0, True)
-        g.update({"v": [4_294_967_100]}, 5, True)
-        self.assertEqual(g.update({"v": [104]}, 10, True)["v"][0], 60, "32-bit counter wrap")
-        self.assertEqual(g.update({"v": [104]}, 12, True)["v"][0], 60, "holds the rate between refreshes")
-        self.assertEqual(g.update({"v": [104]}, 40, True)["v"][0], 0, "falls to zero when idle")
+        g.update({"v": [4_294_967_000]}, 0, wraps=True)
+        g.update({"v": [4_294_967_100]}, 5, wraps=True)
+        self.assertEqual(g.update({"v": [104]}, 10, wraps=True)["v"][0], 60, "32-bit counter wrap")
+        self.assertEqual(g.update({"v": [104]}, 12, wraps=True)["v"][0], 60, "holds the rate between refreshes")
+        self.assertEqual(g.update({"v": [104]}, 40, wraps=True)["v"][0], 0, "falls to zero when idle")
+
+    def test_slow_readings(self):
+        """Refreshed every 5 seconds, read every 2 and shown every 10: a burst between two readings still counts."""
+        g = synology.RateGroup()
+        burst = (0, 0), (4, 0), (6, 100), (10, 200), (12, 200), (16, 1200), (20, 1300), (22, 1300)
+        shown = [g.update({"v": [v]}, at, 8).get("v", [None])[0] for at, v in burst]
+        self.assertEqual(shown, [None, None, None, 25, 25, 25, 110, 110])
+        r = synology.SynologyReader("127.0.0.1", 1, snmp.Credentials("u", "a" * 8, "p" * 8))
+        self.addCleanup(r.client.close)
+        paces = []
+        for every in monitor.PACES:
+            r.set_pace(every)
+            paces.append((r.step, r.over))
+        self.assertEqual(paces, [(1, 0), (1, 4), (2, 8)])
 
     def test_names(self):
         self.assertEqual(synology.volume_name("/dev/vg1/volume_1"), "Volume 1")
@@ -557,6 +571,33 @@ class SSH(unittest.TestCase):
         args = self.starts()[0]
         for option in ("BatchMode=yes", "StrictHostKeyChecking=yes", "IdentityAgent=none", f"-i {os.path.expanduser('~/key')} u@h sh -s"):
             self.assertIn(option, args)
+
+    def test_pace(self):
+        self.addCleanup(setattr, monitor.HostMonitor, "every", 2)
+        h = self.host("head -2 >&2; exec sleep 60")
+        h.start()
+        first = h._process
+        h.cpu_history = [0.5]
+        monitor.HostMonitor.every = 10
+        h.pace_changed()
+        self.assertNotEqual(first.wait(5), 0, "the old connection is closed")
+        self.assertEqual(h.cpu_history, [])
+        self.assertEqual((h.history_length(), h.recent_length(), h.lists_every()), (18, 6, 10))
+        h = self.host('read -r line; echo "$line" >&2; exit 255')
+        h.start()
+        self.loop.until(lambda: h.status == monitor.OFFLINE)
+        self.assertEqual(h.message, "every=10", "the script is told the pace")
+        h.stop()
+        h.pace_changed()
+        self.assertIsNone(h._process, "a machine that is not connected is left alone")
+
+    def test_saved_pace(self):
+        self.addCleanup(setattr, monitor.HostMonitor, "every", 2)
+        for saved, used in ((5, 5), (3, 2), ("10", 2), (0, 2)):
+            with open(self.dir.name + "/settings.json", "w") as f:
+                json.dump({"updateEvery": saved}, f)
+            store.Store(self.loop, lambda a: None, folder=self.dir.name)
+            self.assertEqual(monitor.HostMonitor.every, used)
 
     def test_this_computer_without_ssh(self):
         h = self.host("exit 1", local=True)

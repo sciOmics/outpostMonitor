@@ -40,7 +40,7 @@ struct SettingsView: View {
         Binding(get: { !alerts.muted.contains(n) }, set: { on in if on { alerts.muted.remove(n) } else { alerts.muted.insert(n) } })
     }
 
-    private static func hasHealth(_ s: Sample) -> Bool { !s.arrays.isEmpty || !s.drives.isEmpty || !s.containers.isEmpty || s.upkeep?.failed != nil }
+    static func hasHealth(_ s: Sample) -> Bool { !s.arrays.isEmpty || !s.drives.isEmpty || !s.containers.isEmpty || s.upkeep?.failed != nil }
 
     private func rename(_ h: HostMonitor) {
         let a = NSAlert(), f = NSTextField(frame: NSRect(x: 0, y: 0, width: 230, height: 24))
@@ -232,6 +232,9 @@ struct SettingsView: View {
                     .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             section("General") {
+                Picker("Update every", selection: $store.every) { ForEach(HostMonitor.choices, id: \.self) { Text("\($0) seconds").tag($0) } }
+                    .pickerStyle(.segmented).fixedSize()
+                Text("Slower means less work for this Mac and for the computers it watches.").foregroundStyle(.secondary)
                 Toggle("Open at login", isOn: Binding(get: { store.opensAtLogin }, set: { store.setOpensAtLogin($0) }))
                 HStack {
                     Toggle("Send alerts", isOn: $alerts.enabled).fixedSize()

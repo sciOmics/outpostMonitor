@@ -9,19 +9,20 @@ from dataclasses import replace
 
 from . import resource
 from .model import adding, parse_hosts, removing, renaming, reordered
-from .monitor import DENIED, LIVE, NEEDS_SETUP, HostMonitor
+from .monitor import DENIED, LIVE, NEEDS_SETUP, PACES, HostMonitor
 from .newmachine import rename_problem
 
 FOLDER = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "outpost-monitor")
 # The same choices, under the same names, as the macOS app keeps. menuBarGraphs is for machines without
 # an entry in menuBarMachineGraphs; panelHidden lists the parts left out of each machine's card;
 # panelCollapsed: machines of which it shows only the name; dismissedMessages: the `keys` of Message, by machine;
-# panelColumns 0 is automatic; historyDays 0 is off; alertLimits holds those that differ from the usual ones.
+# panelColumns 0 is automatic; historyDays 0 is off; alertLimits holds those that differ from the usual ones;
+# updateEvery: seconds between readings.
 DEFAULTS = {"menuBarColor": "mono", "menuBarColors": {}, "menuBarStyle": "bars", "menuBarGraphs": ["cpu", "memory", "disk"],
             "menuBarHidden": [], "menuBarMachineGraphs": {}, "panelHidden": {},
             "menuBarNamePlace": "beside", "menuBarNameHeat": "off", "menuBarLabels": {}, "panelClick": "window", "panelColumns": 0,
             "panelCollapsed": [], "dismissedMessages": {},
-            "offlineAlerts": True, "offlineAlertsMuted": [], "healthAlertsMuted": [], "alertLimits": {}, "historyDays": 30}
+            "offlineAlerts": True, "offlineAlertsMuted": [], "healthAlertsMuted": [], "alertLimits": {}, "historyDays": 30, "updateEvery": 2}
 LONGEST_LABEL = 12
 
 
@@ -134,6 +135,13 @@ class Store:
         with open(resource("collector.sh"), "rb") as f:
             self.collector = f.read()
         self.hosts, self.error = [], None
+        self.pace_changed()
+
+    def pace_changed(self):
+        every = self.settings["updateEvery"]
+        HostMonitor.every = every if every in PACES else PACES[0]
+        for h in self.hosts:
+            h.pace_changed()
 
     def reload(self):
         self.stop()

@@ -18,6 +18,7 @@ from .addmachine import AddMachine  # noqa: E402
 from .desktop import Loop, Notifier, OpenAtLogin, delete_login, load_login, on_wake, open_terminal, save_login  # noqa: E402
 from .history import DAY, HistoryStore  # noqa: E402
 from .machine import MachineWindow  # noqa: E402
+from .monitor import HostMonitor  # noqa: E402
 from .newmachine import terminal_command  # noqa: E402
 from .options import Options  # noqa: E402
 from .panel import CSS, AlertWindow, Panel  # noqa: E402
@@ -43,7 +44,8 @@ class App(Adw.Application):
         self.loop, self.save_login, self.at_login = Loop(), save_login, OpenAtLogin(program)
         self.panel = self.tray = self.store = self.alert_window = self.options = self.adding = None
         self.machines, self.expanded = {}, set()  # open windows by machine name, and expanded cards
-        self.redraw_waiting = self.want_panel = False
+        self.want_panel = False
+        self.cancel_redraw, self.redrawn_at, self.redrawn_for = None, 0.0, {}
         self.has_tray = None  # not known yet
 
     def do_startup(self):
@@ -150,13 +152,20 @@ class App(Adw.Application):
         for name, w in self.machines.items():
             if host is None or name == host.config.name:
                 w.refresh()
-        # Machines report one after another; draw the icon once for all of them.
-        if self.tray and not self.redraw_waiting:
-            self.redraw_waiting = True
-            self.loop.later(0.5, self.redraw_icon)
+        if self.tray:
+            # Machines report one after another, and the desktop has work with each new icon, so there is
+            # one for every round. A machine that goes offline, or a changed setting, shows at once.
+            news = host is None or self.redrawn_for.get(host) != host.status
+            if news and self.cancel_redraw:
+                self.cancel_redraw()
+                self.cancel_redraw = None
+            if not self.cancel_redraw:
+                wait = 0 if news else self.redrawn_at + HostMonitor.every - time.monotonic()
+                self.cancel_redraw = self.loop.later(max(0.1, wait), self.redraw_icon)
 
     def redraw_icon(self):
-        self.redraw_waiting = False
+        self.cancel_redraw, self.redrawn_at = None, time.monotonic()
+        self.redrawn_for = {h: h.status for h in self.store.hosts}
         self.tray.set_icon(icon.svg(cells(self.store.hosts, self.store.settings), self.store.settings))
 
     def show_alert_window(self, title, body):

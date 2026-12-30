@@ -19,12 +19,27 @@ SSH_OPTIONS = [a for o in (
     "BatchMode=yes", "ConnectTimeout=15", "StrictHostKeyChecking=yes", "IdentityAgent=none", "IdentitiesOnly=yes",
     "ControlMaster=no", "ServerAliveInterval=5", "ServerAliveCountMax=3", "LogLevel=ERROR") for a in ("-o", o)]
 CONNECTING, LIVE, NEEDS_SETUP, OFFLINE, DENIED = "connecting", "live", "needs setup", "offline", "denied"
-HISTORY = 90   # readings, about three minutes
-RECENT = 30    # the last minute, for line graphs in the top bar
+PACES = 2, 5, 10  # seconds between readings
 
 
 class HostMonitor:
     """Keeps one connection to one machine."""
+    every = PACES[0]  # for all machines
+
+    @classmethod
+    def history_length(cls):
+        """Readings in three minutes."""
+        return 180 // cls.every
+
+    @classmethod
+    def recent_length(cls):
+        """Readings in the last minute, for line graphs in the top bar."""
+        return 60 // cls.every
+
+    @classmethod
+    def lists_every(cls):
+        """Seconds between lists of programs and containers' use, as in collector.sh."""
+        return (5 + cls.every) // cls.every * cls.every
 
     def __init__(self, config, loop, collector, credentials, on_change=lambda host: None):
         """`credentials(address)` returns the SNMP login, or None if there is none yet."""
@@ -72,6 +87,12 @@ class HostMonitor:
             except OSError:
                 pass
 
+    def pace_changed(self):
+        """Readings from now on come at another pace. A NAS is asked from here, so only the others need a new connection."""
+        self.cpu_history, self.io_history, self.recent = [], [], []
+        if self._process:
+            self.start()
+
     def _post(self, gen, f, *args):
         """Runs `f` on the main thread unless the connection was replaced meanwhile."""
         self.loop.post(lambda: f(*args) if gen == self._generation else None)
@@ -83,11 +104,11 @@ class HostMonitor:
     def _accept(self, s):
         self.sample = s
         self._failures = 0
-        self.recent = (self.recent + [s])[-RECENT:]
+        self.recent = (self.recent + [s])[-self.recent_length():]
         if s.cpu is not None:
-            self.cpu_history = (self.cpu_history + [s.cpu])[-HISTORY:]
+            self.cpu_history = (self.cpu_history + [s.cpu])[-self.history_length():]
         if s.io_total is not None:
-            self.io_history = (self.io_history + [s.io_total])[-HISTORY:]
+            self.io_history = (self.io_history + [s.io_total])[-self.history_length():]
         self.on_sample(s)
         self._set(LIVE)
 
@@ -109,7 +130,7 @@ class HostMonitor:
 
     def _read_collector(self, p, gen, errors, error_reader):
         try:
-            p.stdin.write(self.collector)
+            p.stdin.write(b"every=%d\n" % self.every + self.collector)
             p.stdin.close()
         except OSError:
             pass  # ssh has already given up; its error text says why
@@ -147,12 +168,13 @@ class HostMonitor:
             reader = SynologyReader(host, int(port) if port.isdigit() else 161, login)
             polls = 0
             while not stopped.is_set():
+                every = self.every
+                reader.set_pace(every)
                 s = reader.poll()
-                # Polled every second to time counter refreshes closely; shown every other time.
-                polls += 1
-                if polls % 2:
+                if polls % (every // reader.step) == 0:
                     self._post(gen, self._accept, s)
-                stopped.wait(1)
+                polls += 1
+                stopped.wait(reader.step)
         except snmp.Refused as e:
             self._post(gen, self._fail, DENIED, str(e))
         except Exception as e:

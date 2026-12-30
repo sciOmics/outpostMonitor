@@ -34,6 +34,7 @@ import SwiftUI
         let fit = new ? NSHostingView(rootView: Panel(store: store)).fittingSize : .zero
         show("panel", title: "Outpost Monitor", size: fit, active: active) { PinnedPanel(store: store) }
         guard new, let w = open["panel"] else { return }
+        store.windowIsSeen = true
         w.setFrameUsingName(Self.frameName)
         // The screen it was on may be gone.
         if !NSScreen.screens.contains(where: { $0.visibleFrame.intersection(w.frame).width > 80 && $0.visibleFrame.contains(NSPoint(x: w.frame.midX, y: w.frame.maxY - 10)) }) { w.setContentSize(fit); w.center() }
@@ -49,6 +50,10 @@ import SwiftUI
     func windowShouldClose(_ w: NSWindow) -> Bool {
         if w === open["panel"] { UserDefaults.standard.set(false, forKey: "panelPinned") }
         return true
+    }
+    /// Covered by other windows, minimized, or on another desktop.
+    func windowDidChangeOcclusionState(_ n: Notification) {
+        if let w = n.object as? NSWindow, w === open["panel"] { Store.shared.windowIsSeen = w.occlusionState.contains(.visible) }
     }
     /// Forgets the window, so that its view stops updating.
     func windowWillClose(_ n: Notification) {

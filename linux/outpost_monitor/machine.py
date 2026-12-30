@@ -7,6 +7,7 @@ from gi.repository import Adw, Gio, GLib, Gtk, Pango, PangoCairo
 
 from .history import DAY, METRICS, points, round_top, ticks
 from .icon import rgb, rounded
+from .monitor import HostMonitor
 from .panel import BLUE, DOTS, MessageRow, box, label, set_text, switch
 from .view import bytes_text, containers, health, percent, programs, summary
 
@@ -249,12 +250,12 @@ class MachineWindow(Adw.Window):
             self.page.append(box(label("Sort by", "dim-label"), switch({o: t for o, t in ORDERS.items() if o != "gpu" or has_gpu}, self.order, lambda o: self._choose(order=o))))
             self.table = Table(0)
             self.page.append(_scroll(self.table))
-            self.page.append(label("Programs with the same name are added up. CPU is the share of the whole machine. Updated every 6 seconds.", "dim-label", "caption", wrap=True))
+            self.page.append(label(f"Programs with the same name are added up. CPU is the share of the whole machine. Updated every {HostMonitor.lists_every()} seconds.", "dim-label", "caption", wrap=True))
         elif tab == "containers":
             self.page.append(box(label("Sort by", "dim-label"), switch(CONTAINER_ORDERS, self.container_order, lambda o: self._choose(container_order=o))))
             self.table = Table(1, left=(4,))
             self.page.append(_scroll(self.table))
-            self.page.append(label("CPU is the share of the whole machine. Updated every 6 seconds, status every 30.", "dim-label", "caption", wrap=True))
+            self.page.append(label(f"CPU is the share of the whole machine. Updated every {HostMonitor.lists_every()} seconds, status every 30.", "dim-label", "caption", wrap=True))
         elif tab == "health":
             self.health, self.blocks = None, box(vertical=True, spacing=16, margin_end=12)
             self.page.append(_scroll(self.blocks))

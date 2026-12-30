@@ -4,6 +4,11 @@
 # cannot stall it. Programs are reported by name only, never with their arguments,
 # which can hold passwords.
 
+# Seconds between readings; the app puts its own choice in front of this script. The longer
+# lists are made every 6, 30 and 60 seconds, or the first reading after that.
+every=${every:-2}
+often=$(((5 + every) / every)); seldom=$(((29 + every) / every)); rarely=$(((59 + every) / every))
+
 # "pid cpu-seconds memory-KB name" lines in; the biggest users of each out, as
 # "proc <CPU in percent of one core> <memory KB> <how many> <name>".
 biggest='
@@ -22,8 +27,8 @@ if [ "$(uname)" = Darwin ]; then
   cores=$(sysctl -n hw.ncpu); total=$(sysctl -n hw.memsize)
   boot=$(sysctl -n kern.boottime | sed 's/.*{ sec = \([0-9]*\).*/\1/')
   n=0
-  # top prints a new reading every 2 seconds; its first one is not a live value.
-  top -l 0 -s 2 -n 0 | while read -r line; do
+  # top goes on printing readings; its first one is not a live value.
+  top -l 0 -s "$every" -n 0 | while read -r line; do
     case "$line" in "CPU usage:"*) ;; *) continue ;; esac
     echo "@begin" || exit  # nothing is reading any more
     [ "$n" -gt 0 ] && echo "$line" | awk '{sub("%", "", $7); print "cpupct", 100 - $7}'
@@ -40,11 +45,11 @@ if [ "$(uname)" = Darwin ]; then
     # Physical ports (en*) only, counted once each. Some have no hardware address,
     # so the byte columns are counted from the right.
     netstat -ibn | awk '$1 ~ /^en[0-9]+$/ && $3 ~ /^<Link/ {print "net", $(NF - 4), $(NF - 1)}'
-    if [ $((n % 3)) -eq 0 ]; then
+    if [ $((n % often)) -eq 0 ]; then
       ps -Aceo pcpu=,rss=,comm= | awk '
         { c = $1; m = $2; sub(/^ *[^ ]+ +[^ ]+ +/, ""); cpu[$0] += c; mem[$0] += m; count[$0]++ }'"$biggest"
     fi
-    if [ $((n % 15)) -eq 0 ]; then
+    if [ $((n % seldom)) -eq 0 ]; then
       df -kP /System/Volumes/Data 2>/dev/null | awk 'NR==2 {print "disk", $2, $3, $4, "/"}'
     fi
     echo "@end"
@@ -143,12 +148,12 @@ while :; do
   if command -v nvidia-smi >/dev/null 2>&1; then
     nvidia-smi --query-gpu=utilization.gpu,memory.used,memory.total,temperature.gpu \
       --format=csv,noheader,nounits 2>/dev/null | sed 's/,//g; s/^/gpu /'
-    if [ $((n % 3)) -eq 0 ]; then
+    if [ $((n % often)) -eq 0 ]; then
       nvidia-smi --query-compute-apps=pid,used_memory --format=csv,noheader,nounits 2>/dev/null | tr -d , |
         while read -r pid mib; do echo "gproc $mib $(cat "/proc/$pid/comm" 2>/dev/null || echo "process $pid")"; done
     fi
   fi
-  if [ $((n % 3)) -eq 0 ]; then
+  if [ $((n % often)) -eq 0 ]; then
     at=$(cut -d' ' -f1 /proc/uptime); now=$(processes)
     # Use since the last look, for processes that were there both times.
     [ -n "$before" ] && { echo "$before"; echo "=="; echo "$now"; } | awk -v s="$(echo "$at $last" | awk '{print $1 - $2}')" -v page="$page" -v tick="$tick" '
@@ -161,7 +166,7 @@ while :; do
   fi
   # "[UU]" is a healthy software RAID; a missing drive shows as "_".
   awk '/^md/ {name = $1} match($0, /\[[U_]+\]/) {print "array", name, substr($0, RSTART, RLENGTH) ~ /_/ ? "DEGRADED" : "ok"}' /proc/mdstat 2>/dev/null
-  if [ $((n % 15)) -eq 0 ]; then
+  if [ $((n % seldom)) -eq 0 ]; then
     if [ -n "$containers" ] && list=$(timeout 5 $containers ps -a --no-trunc --format '{{.State}}|{{.Status}}|{{.Names}}|{{.ID}}' 2>/dev/null); then
       # The first line says that listing them worked, even if there are none.
       echo "containers"; [ -n "$list" ] && echo "$list" | sed 's/|[^|]*$//; s/^/container /'
@@ -170,9 +175,10 @@ while :; do
     awk '$1 ~ /^\/dev\// && $3 ~ /^(ext[234]|btrfs|xfs)$/ && !seen[$1]++ {print $2}' /proc/mounts |
       while read -r m; do df -kP "$m" 2>/dev/null | awk 'NR==2 {print "disk", $2, $3, $4, $6}'; done
   fi
-  [ $((n % 3)) -eq 0 ] && [ -n "$running" ] && usage
-  [ $((n % 30)) -eq 0 ] && upkeep
+  [ $((n % often)) -eq 0 ] && [ -n "$running" ] && usage
+  [ $((n % rarely)) -eq 0 ] && upkeep
   echo "@end"
   n=$((n + 1))
-  sleep 2
+  # Speeds need two readings, so the second one does not wait as long.
+  if [ $n -eq 1 ]; then sleep 2; else sleep "$every"; fi
 done

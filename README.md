@@ -158,6 +158,8 @@ Each machine has its initial, or a short name you choose, and its own graphs. Cl
 - **Machines:** choose what each machine shows, separately for the menu bar and the panel. Click a column
   title to change it for every machine. The arrows change the order. A dash means the machine has no
   such reading.
+- **Update every:** 2, 5 or 10 seconds. Slower means less work for this computer and for the ones it watches.
+  Processor use and speeds are then averages over that time, so short spikes look smaller.
 
 ## Alerts
 
@@ -176,6 +178,26 @@ Each machine has its initial, or a short name you choose, and its own graphs. Cl
 
 If notifications are not allowed for the app in System Settings, it shows alerts in the corner of the
 screen instead, and they stay until you click them. On Ubuntu they open in a small window.
+
+## What it uses
+
+Processor time, as a share of **one core**, measured over a minute on a handful of computers. Yours will differ.
+
+| | Every 2 seconds | Every 10 seconds |
+| --- | --- | --- |
+| **A server being watched** (Linux, with containers) | about 3% | about 1% |
+| **A workstation being watched** (Linux, with an NVIDIA GPU) | about 10% | about 3% |
+| **A Mac being watched** | about 11% | about 5% |
+| **Your Mac**, watching five machines, panel closed | 1.4% | less |
+
+For a server with 16 cores, 3% of one core is 0.2% of the whole machine. The reader takes about 2 MB of memory on
+a Linux machine, plus the small programs it starts for a moment. The app takes about 75 MB on your Mac, and more
+processor time while its panel is open. On Ubuntu it used about 4% with the panel open, and 2% at 10 seconds.
+
+A Synology NAS is asked once a second, or every 2 seconds at the slowest pace. What that costs the NAS has
+not been measured.
+
+To use less, choose a slower **Update every** in Settings.
 
 ## Good to know
 

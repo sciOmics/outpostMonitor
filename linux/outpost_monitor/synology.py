@@ -20,13 +20,18 @@ class RateGroup:
 
     def __init__(self):
         self.last, self.last_at, self.primed, self.rates = {}, 0.0, False, {}
+        self.seen, self.seen_at = {}, 0.0
 
-    def update(self, now, at, wraps=False):
-        """`wraps`: counters are 32-bit and restart from zero at 4 GB."""
-        if now == self.last:
+    def update(self, now, at, over=0, wraps=False):
+        """`over`: rates are averaged over at least this many seconds, so that readings far apart miss nothing.
+        `wraps`: counters are 32-bit and restart from zero at 4 GB."""
+        if now == self.seen:
             # A long time without any change means the devices are idle.
-            if self.primed and at - self.last_at > 20:
+            if self.primed and at - self.seen_at > 20:
                 self.rates = {k: [0.0] * len(v) for k, v in now.items()}
+            return self.rates
+        self.seen, self.seen_at = now, at
+        if self.rates and at - self.last_at < over:
             return self.rates
         # The first refresh seen only starts the clock: its true start time is unknown.
         if self.primed and at > self.last_at:
@@ -71,6 +76,13 @@ def _texts(column):
 
 
 class SynologyReader:
+    step, over = 1, 0
+
+    def set_pace(self, every):
+        """`every`: seconds between the readings that are shown. Asking more often (`step`) times the counters' refreshes closely."""
+        self.step = max(1, every // 5)
+        self.over = every - self.step if every > 2 else 0
+
     def __init__(self, host, port, credentials):
         self.client = Client(host, port, credentials)
         self.cpu, self.net, self.volume_rates, self.drive_rates = (RateGroup() for _ in range(4))
@@ -90,7 +102,7 @@ class SynologyReader:
 
         def n(oid):
             return v[oid] if isinstance(v.get(oid), float) else 0.0
-        r = self.cpu.update({"cpu": [n(o) for o in cpu_oids]}, time.monotonic(), wraps=True).get("cpu")
+        r = self.cpu.update({"cpu": [n(o) for o in cpu_oids]}, time.monotonic(), self.over, wraps=True).get("cpu")
         if r and sum(r) > 0:
             s.cpu = (sum(r) - r[3] - r[4]) / sum(r)
         s.cores = self.cores
@@ -102,7 +114,7 @@ class SynologyReader:
         s.disks, s.arrays, s.drives, s.upkeep = self.volumes, self.arrays, self.drives, self.upkeep
 
         rx, tx = _numbers(self.client.column(IFX + ".6")), _numbers(self.client.column(IFX + ".10"))
-        rates = self.net.update({name: [rx.get(i, 0.0), tx.get(i, 0.0)] for i, name in self.ports.items()}, time.monotonic())
+        rates = self.net.update({name: [rx.get(i, 0.0), tx.get(i, 0.0)] for i, name in self.ports.items()}, time.monotonic(), self.over)
         if rates:
             s.rx, s.tx = sum(r[0] for r in rates.values()), sum(r[1] for r in rates.values())
         s.volume_io = self._read_io(VOLUME_IO, self.volume_names, self.volume_rates)
@@ -117,7 +129,7 @@ class SynologyReader:
             r, w = self.client.column(base + ".3"), self.client.column(base + ".4")
         r, w, busy = _numbers(r), _numbers(w), _numbers(self.client.column(base + ".8"))
         now = {name: [r[i], w[i]] for i, name in names.items() if i in r and i in w}
-        out = rates.update(now, time.monotonic(), wraps)
+        out = rates.update(now, time.monotonic(), self.over, wraps)
         return [DiskIO(name, *out.get(name, (None, None)), min(1.0, busy[i] / 100) if i in busy else None)
                 for i, name in sorted(names.items(), key=lambda x: natural(x[1]))]
 

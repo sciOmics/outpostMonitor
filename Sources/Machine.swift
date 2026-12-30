@@ -155,7 +155,7 @@ struct MachineDetail: View {
                     }
                 }.padding(.trailing, 12)
             }
-            Text("Programs with the same name are added up. CPU is the share of the whole machine. Updated every 6 seconds.").font(.system(size: 11)).foregroundStyle(.secondary)
+            Text("Programs with the same name are added up. CPU is the share of the whole machine. Updated every \(HostMonitor.listsEvery) seconds.").font(.system(size: 11)).foregroundStyle(.secondary)
         }
     }
 
@@ -194,7 +194,7 @@ struct MachineDetail: View {
                     }
                 }.padding(.trailing, 12)
             }
-            Text("CPU is the share of the whole machine. Updated every 6 seconds, status every 30.").font(.system(size: 11)).foregroundStyle(.secondary)
+            Text("CPU is the share of the whole machine. Updated every \(HostMonitor.listsEvery) seconds, status every 30.").font(.system(size: 11)).foregroundStyle(.secondary)
         }
     }
 

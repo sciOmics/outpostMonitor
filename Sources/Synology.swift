@@ -8,15 +8,20 @@ struct DiskIO: Identifiable { var name: String; var read: Double?, write: Double
 /// few seconds, so time is measured between refreshes, not between our requests.
 struct RateGroup {
     private var last: [String: [Double]] = [:], lastAt = 0.0, primed = false
+    private var seen: [String: [Double]] = [:], seenAt = 0.0
     private var rates: [String: [Double]] = [:]
 
-    /// `wraps`: counters are 32-bit and restart from zero at 4 GB.
-    mutating func update(_ now: [String: [Double]], at t: Double, wraps: Bool = false) -> [String: [Double]] {
-        if now == last {
+    /// - Parameters:
+    ///   - over: rates are averaged over at least this many seconds, so that readings far apart miss nothing.
+    ///   - wraps: counters are 32-bit and restart from zero at 4 GB.
+    mutating func update(_ now: [String: [Double]], at t: Double, over: Double = 0, wraps: Bool = false) -> [String: [Double]] {
+        if now == seen {
             // A long time without any change means the devices are idle.
-            if primed, t - lastAt > 20 { rates = now.mapValues { $0.map { _ in 0 } } }
+            if primed, t - seenAt > 20 { rates = now.mapValues { $0.map { _ in 0 } } }
             return rates
         }
+        seen = now; seenAt = t
+        if !rates.isEmpty, t - lastAt < over { return rates }
         // The first refresh seen only starts the clock: its true start time is unknown.
         if primed, t > lastAt {
             rates = Dictionary(uniqueKeysWithValues: now.compactMap { k, v in
@@ -37,6 +42,11 @@ final class SynologyReader {
     private let client: SNMPClient
     private var cpu = RateGroup(), net = RateGroup(), volumeRates = RateGroup(), driveRates = RateGroup()
     private var refreshAt = 0.0
+    /// Seconds between the readings that are shown.
+    var every = 2 { didSet { over = every > 2 ? Double(every - Self.step(every)) : 0 } }
+    private var over = 0.0
+    /// Seconds between questions. Asking more often than readings are shown times the counters' refreshes closely.
+    static func step(_ every: Int) -> Int { max(1, every / 5) }
     private var cores = 0, ports: [Int: String] = [:], volumeNames: [Int: String] = [:], driveNames: [Int: String] = [:]
     private var volumes: [Disk] = [], arrays: [DiskArray] = [], drives: [Drive] = [], upkeep: Upkeep?
     private var updateAskedAt: Double?
@@ -61,7 +71,7 @@ final class SynologyReader {
         let t = SNMPClient.now
 
         let ticks = cpuOIDs.map(n)
-        if let r = cpu.update(["cpu": ticks], at: t, wraps: true)["cpu"] {
+        if let r = cpu.update(["cpu": ticks], at: t, over: over, wraps: true)["cpu"] {
             let total = r.reduce(0, +)
             if total > 0 { s.cpu = (total - r[3] - r[4]) / total }
         }
@@ -76,7 +86,7 @@ final class SynologyReader {
 
         let rx = try client.column(Self.ifX + ".6"), tx = try client.column(Self.ifX + ".10")
         let counters = Dictionary(uniqueKeysWithValues: ports.map { ($1, [rx[$0]?.double ?? 0, tx[$0]?.double ?? 0]) })
-        let nr = net.update(counters, at: SNMPClient.now)
+        let nr = net.update(counters, at: SNMPClient.now, over: over)
         if !nr.isEmpty { s.rx = nr.values.reduce(0) { $0 + $1[0] }; s.tx = nr.values.reduce(0) { $0 + $1[1] } }
 
         s.volumeIO = try readIO(Self.volumeIO, volumeNames, &volumeRates)
@@ -93,7 +103,7 @@ final class SynologyReader {
         let now = Dictionary(names.compactMap { i, name in
             r[i]?.double.flatMap { a in w[i]?.double.map { (name, [a, $0]) } }
         }, uniquingKeysWith: { a, _ in a })
-        let out = rates.update(now, at: SNMPClient.now, wraps: wraps)
+        let out = rates.update(now, at: SNMPClient.now, over: over, wraps: wraps)
         return names.sorted { $0.value.localizedStandardCompare($1.value) == .orderedAscending }.map { i, name in
             DiskIO(name: name, read: out[name]?[0], write: out[name]?[1], busy: busy[i]?.double.map { min(1, $0 / 100) })
         }

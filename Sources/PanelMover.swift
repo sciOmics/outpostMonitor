@@ -8,7 +8,7 @@ final class PanelMover {
     static let shared = PanelMover()
     private static let key = "panelPlace"
     private weak var window: NSWindow?
-    private var observers: [NSObjectProtocol] = [], monitor: Any?
+    private var observers: [NSObjectProtocol] = [], monitor: Any?, visible: NSKeyValueObservation?
     /// The top left corner it was dragged to; nil leaves it to macOS.
     private(set) var place: NSPoint?
     private var start: (mouse: NSPoint, corner: NSPoint)?, moving = false, placing = false
@@ -27,6 +27,8 @@ final class PanelMover {
         on(NSWindow.didMoveNotification) { [weak self] in self?.restore() }
         on(NSWindow.didResignKeyNotification) { [weak self] in self?.start = nil; self?.moving = false }
         monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp]) { PanelMover.shared.handle($0) }
+        // The panel stays in memory while it is closed.
+        visible = w.observe(\.isVisible, options: .initial) { w, _ in if Store.shared.menuIsOpen != w.isVisible { Store.shared.menuIsOpen = w.isVisible } }
         if w.isVisible { opened() }
     }
     private func detach() {
