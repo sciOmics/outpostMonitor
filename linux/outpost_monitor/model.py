@@ -1,0 +1,187 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Readings, the machine list, and the parser for collector.sh. Mirrors Model.swift and Parser."""
+import json
+from dataclasses import dataclass, field
+
+
+@dataclass
+class HostConfig:
+    """Read over SSH (`ssh`: arguments for the ssh command) or, for a Synology NAS,
+    over SNMPv3 (`snmp`: address, optionally with ":port")."""
+    name: str
+    ssh: list | None = None
+    snmp: str | None = None
+
+
+@dataclass
+class Disk:
+    mount: str
+    total: float
+    used: float
+    avail: float
+
+    @property
+    def fraction(self):
+        return self.used / (self.used + self.avail) if self.used + self.avail > 0 else 0.0
+
+
+@dataclass
+class GPU:
+    util: float
+    mem_used: float
+    mem_total: float
+    temp: float
+
+
+@dataclass
+class DiskIO:
+    """Read and write speed, and how busy the device is, for one volume or drive."""
+    name: str
+    read: float | None = None
+    write: float | None = None
+    busy: float | None = None
+
+
+@dataclass
+class Sample:
+    """One reading. CPU and network need two readings, so they are None in the first."""
+    cpu: float | None = None
+    cores: int = 0
+    mem_total: float = 0.0
+    mem_avail: float = 0.0
+    swap_total: float = 0.0
+    swap_free: float = 0.0
+    load: str = ""
+    uptime: float = 0.0
+    rx: float | None = None
+    tx: float | None = None
+    temp: float | None = None
+    gpus: list = field(default_factory=list)
+    disks: list = field(default_factory=list)
+    volume_io: list = field(default_factory=list)
+    drive_io: list = field(default_factory=list)
+    warnings: list = field(default_factory=list)
+
+    @property
+    def io_total(self):
+        known = [v.read + v.write for v in self.volume_io if v.read is not None and v.write is not None]
+        return sum(known) if known else None
+
+    @property
+    def busiest(self):
+        return max((d.busy for d in self.volume_io + self.drive_io if d.busy is not None), default=None)
+
+    @property
+    def mem_fraction(self):
+        return (self.mem_total - self.mem_avail) / self.mem_total if self.mem_total > 0 else 0.0
+
+
+# The machine list
+
+def parse_hosts(text):
+    """The machines in hosts.json. Raises ValueError when the file is not usable."""
+    entries = json.loads(text)
+    if not isinstance(entries, list):
+        raise ValueError("the file must hold a list of machines")
+    hosts = []
+    for i, e in enumerate(entries, 1):
+        if not isinstance(e, dict) or not isinstance(e.get("name"), str):
+            raise ValueError(f"machine {i} needs a \"name\"")
+        ssh, snmp = e.get("ssh"), e.get("snmp")
+        if ssh is not None and not (isinstance(ssh, list) and all(isinstance(a, str) for a in ssh)):
+            raise ValueError(f"\"ssh\" of {e['name']} must be a list of texts")
+        if snmp is not None and not isinstance(snmp, str):
+            raise ValueError(f"\"snmp\" of {e['name']} must be a text")
+        hosts.append(HostConfig(e["name"], ssh, snmp))
+    return hosts
+
+
+def reordered(text, names):
+    """The machine list file with its entries in the order of `names`. Entries that are not
+    named keep their order at the end, and settings this version does not know are kept."""
+    rest = json.loads(text)
+    if not isinstance(rest, list) or not all(isinstance(e, dict) for e in rest):
+        raise ValueError("the file must hold a list of machines")
+    done = []
+    for n in names:
+        i = next((i for i, e in enumerate(rest) if e.get("name") == n), None)
+        if i is not None:
+            done.append(rest.pop(i))
+
+    def dump(v):
+        return json.dumps(v, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    lines = []
+    for e in done + rest:
+        keys = sorted(e, key=lambda k: "" if k == "name" else k)
+        lines.append("  { " + ", ".join(f"{dump(k)}: {dump(e[k])}" for k in keys) + " }")
+    return "[\n" + ",\n".join(lines) + "\n]\n"
+
+
+# The collector's output
+
+def _clamp(v):
+    return min(1.0, max(0.0, v))
+
+
+class Parser:
+    """Turns the collector's output lines into samples."""
+
+    def __init__(self):
+        self.cur = Sample()
+        self.cpu_now = self.cpu_prev = None    # busy, total
+        self.net_now, self.net_prev = (0.0, 0.0), None
+        self.disks, self.new_disks = [], []
+
+    def feed(self, line):
+        """Returns a Sample when `line` completes one, otherwise None."""
+        f = line.split()
+
+        def num(i):
+            try:
+                return float(f[i])
+            except (IndexError, ValueError):
+                return 0.0
+        cur = self.cur
+        match f[0] if f else "":
+            case "@begin":
+                self.cur, self.net_now, self.new_disks, self.cpu_now = Sample(), (0.0, 0.0), [], None
+            case "cpu":
+                # user nice system idle iowait irq softirq steal; guest time is already in user.
+                v = [num(i) for i in range(1, 9)]
+                self.cpu_now = (sum(v) - v[3] - v[4], sum(v))
+            case "cpupct":
+                cur.cpu = _clamp(num(1) / 100)
+            case "cores":
+                cur.cores = int(num(1))
+            case "mem":
+                name = {"MemTotal:": "mem_total", "MemAvailable:": "mem_avail",
+                        "SwapTotal:": "swap_total", "SwapFree:": "swap_free"}.get(f[1] if len(f) > 1 else "")
+                if name:
+                    setattr(cur, name, num(2) * 1024)
+            case "load":
+                cur.load = "  ".join(f[1:4])
+            case "uptime":
+                cur.uptime = num(1)
+            case "net":
+                self.net_now = (self.net_now[0] + num(1), self.net_now[1] + num(2))
+            case "temp" if num(1) > 0:
+                cur.temp = max(cur.temp or 0, num(1) / 1000)
+            case "gpu" if len(f) >= 5:
+                cur.gpus.append(GPU(num(1) / 100, num(2) * 1048576, num(3) * 1048576, num(4)))
+            case "disk" if len(f) >= 5:
+                self.new_disks.append(Disk(" ".join(f[4:]), num(1) * 1024, num(2) * 1024, num(3) * 1024))
+            case "@end":
+                now, prev = self.cpu_now, self.cpu_prev
+                if now and prev and now[1] > prev[1]:
+                    cur.cpu = _clamp((now[0] - prev[0]) / (now[1] - prev[1]))
+                self.cpu_prev = now
+                p = self.net_prev
+                if p and cur.uptime > p[2]:
+                    cur.rx = max(0.0, self.net_now[0] - p[0]) / (cur.uptime - p[2])
+                    cur.tx = max(0.0, self.net_now[1] - p[1]) / (cur.uptime - p[2])
+                self.net_prev = (*self.net_now, cur.uptime)
+                if self.new_disks:
+                    self.disks = self.new_disks
+                cur.disks = self.disks
+                return cur
+        return None

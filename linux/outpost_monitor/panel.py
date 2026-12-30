@@ -1,0 +1,333 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""The panel window. Mirrors Panel and HostCard in App.swift."""
+import threading
+
+import gi
+
+gi.require_version("Gtk", "4.0")
+gi.require_version("Adw", "1")
+from gi.repository import Adw, Gdk, Gio, Gtk, Pango  # noqa: E402
+
+from .icon import rgb, rounded  # noqa: E402
+from .monitor import CONNECTING, DENIED, HISTORY, LIVE, NEEDS_SETUP, OFFLINE  # noqa: E402
+from .snmp import Credentials  # noqa: E402
+from .view import LEVELS, duration, level, percent, points, rows  # noqa: E402
+
+CSS = """
+.outpost { font-size: 0.85em; }
+.outpost .name { font-size: 1.2em; font-weight: bold; }
+.outpost .drives { font-size: 0.9em; }
+.outpost.card { padding: 10px; }
+"""
+# Not the desktop's accent color: on Ubuntu that is orange, which here means "from 75%".
+BLUE = rgb("#3584e4")
+DOTS = {LIVE: "#33d17a", CONNECTING: "#f5c211", OFFLINE: "#9a9996", NEEDS_SETUP: "#9a9996", DENIED: "#ed333b"}
+
+
+def label(text="", *classes, x=0.0, wrap=False, **properties):
+    w = Gtk.Label(label=text, xalign=x, css_classes=list(classes), **properties)
+    if wrap:
+        w.set_wrap(True)
+        w.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
+        w.set_max_width_chars(40)  # wrap instead of widening the window
+    return w
+
+
+def box(*children, vertical=False, spacing=6, **properties):
+    b = Gtk.Box(orientation=Gtk.Orientation.VERTICAL if vertical else Gtk.Orientation.HORIZONTAL, spacing=spacing, **properties)
+    for c in children:
+        b.append(c)
+    return b
+
+
+class Bar(Gtk.DrawingArea):
+    def __init__(self, warns=True, height=5):
+        super().__init__(content_height=height, hexpand=True, valign=Gtk.Align.CENTER, accessible_role=Gtk.AccessibleRole.PRESENTATION)
+        self.value, self.warns = 0.0, warns
+        self.set_draw_func(self._draw)
+
+    def set(self, value):
+        self.value = min(1.0, max(0.0, value or 0.0))
+        self.queue_draw()
+
+    def _draw(self, _, c, w, h):
+        ink = self.get_color()
+        rounded(c, 0, 0, w, h, h / 2)
+        c.set_source_rgba(ink.red, ink.green, ink.blue, 0.12)
+        c.fill()
+        if self.value > 0:
+            rounded(c, 0, 0, max(1, w * self.value), h, h / 2)
+            state = level(self.value) if self.warns else "ok"
+            c.set_source_rgb(*(BLUE if state == "ok" else rgb(LEVELS[state])))
+            c.fill()
+
+
+class Spark(Gtk.DrawingArea):
+    def __init__(self, name):
+        super().__init__(content_height=26, hexpand=True, accessible_role=Gtk.AccessibleRole.IMG)
+        self.values, self.top = [], 1.0
+        self.update_property([Gtk.AccessibleProperty.LABEL], [f"{name} over the last three minutes"])
+        self.set_draw_func(self._draw)
+
+    def set(self, values, top):
+        self.values, self.top = values, top
+        self.queue_draw()
+
+    def _draw(self, _, c, w, h):
+        ink = self.get_color()
+        rounded(c, 0, 0, w, h, 4)
+        c.set_source_rgba(ink.red, ink.green, ink.blue, 0.05)
+        c.fill()
+        if len(self.values) < 2:
+            return
+        line = points(self.values, self.top, HISTORY, w, h)
+        for p in line:
+            c.line_to(*p)
+        c.set_source_rgb(*BLUE)
+        c.set_line_width(1.2)
+        c.stroke_preserve()
+        c.line_to(w, h)
+        c.line_to(line[0][0], h)
+        c.set_source_rgba(*BLUE, 0.18)
+        c.fill()
+
+
+# One widget for each kind of line in view.rows(). `show` takes what follows the kind and name.
+
+class WarningRow(Gtk.Label):
+    def __init__(self, text):
+        super().__init__(label=text, xalign=0, css_classes=["error", "heading"])
+
+    def show(self):
+        pass
+
+
+class SparkRow(Spark):
+    show = Spark.set
+
+
+class MeterRow(Gtk.Box):
+    def __init__(self, name):
+        super().__init__(spacing=8)
+        title = label(name, "dim-label", width_chars=9, max_width_chars=9, ellipsize=Pango.EllipsizeMode.MIDDLE, tooltip_text=name)
+        self.bar = Bar()
+        self.percent = label("", "numeric", x=1.0, width_chars=5)
+        self.detail = label("", "dim-label", "numeric", x=1.0, width_chars=19, max_width_chars=19, ellipsize=Pango.EllipsizeMode.END)
+        for w in (title, self.bar, self.percent, self.detail):
+            self.append(w)
+
+    def show(self, value, detail, warns):
+        self.bar.warns = warns
+        self.bar.set(value)
+        self.percent.set_text(percent(value))
+        self.detail.set_text(detail)
+
+
+class HeaderRow(Gtk.Box):
+    def __init__(self, name):
+        super().__init__(margin_top=2)
+        self.detail = label("", "dim-label", "numeric", x=1.0, hexpand=True)
+        self.append(label(name))
+        self.append(self.detail)
+
+    def show(self, detail):
+        self.detail.set_text(detail)
+
+
+class DrivesRow(Gtk.Box):
+    def __init__(self, names):
+        super().__init__(spacing=4, homogeneous=True, css_classes=["drives"])
+        self.drives = []
+        for n in names:
+            value, bar = label("", "numeric", x=0.5), Bar(height=4)
+            cell = box(value, bar, label(n, "dim-label", x=0.5, ellipsize=Pango.EllipsizeMode.END), vertical=True, spacing=2)
+            self.append(cell)
+            self.drives.append((cell, value, bar))
+
+    def show(self, readings):
+        for (cell, value, bar), (busy, tip) in zip(self.drives, readings):
+            value.set_text(percent(busy))
+            bar.set(busy)
+            cell.set_tooltip_text(tip)
+
+
+class FooterRow(Gtk.Box):
+    def __init__(self, _):
+        super().__init__()
+        self.left = label("", "dim-label", "numeric")
+        self.right = label("", "dim-label", "numeric", x=1.0, hexpand=True)
+        self.append(self.left)
+        self.append(self.right)
+
+    def show(self, left, right):
+        self.left.set_text(left)
+        self.right.set_text(right)
+
+
+ROWS = {"warning": WarningRow, "spark": SparkRow, "meter": MeterRow, "header": HeaderRow, "drives": DrivesRow, "footer": FooterRow}
+
+
+class LoginForm(Gtk.Box):
+    """Asks for the SNMPv3 login of a NAS and puts it in the keyring."""
+
+    def __init__(self, host, save, post):
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        self.host, self.save, self.post = host, save, post
+        self.user = Gtk.Entry(placeholder_text="Username")
+        self.auth = Gtk.PasswordEntry(placeholder_text="Authentication password (SHA)", show_peek_icon=True)
+        self.privacy = Gtk.PasswordEntry(placeholder_text="Privacy password (AES)", show_peek_icon=True)
+        self.error = label("", "error", wrap=True, visible=False)
+        self.button = Gtk.Button(label="Save and connect", halign=Gtk.Align.START)
+        self.button.connect("clicked", self._save)
+        self.privacy.connect("activate", self._save)
+        for w in (label("Enter the SNMPv3 login you created in DSM. It is saved in this computer's keyring.", "dim-label", wrap=True),
+                  self.user, self.auth, self.privacy, self.error, self.button):
+            self.append(w)
+
+    def _fail(self, text):
+        self.error.set_text(text)
+        self.error.set_visible(True)
+        self.button.set_sensitive(True)
+
+    def _save(self, _):
+        login = Credentials(self.user.get_text(), self.auth.get_text(), self.privacy.get_text())
+        # SNMPv3 itself requires at least 8 characters.
+        if not login.user or len(login.auth) < 8 or len(login.priv) < 8:
+            self._fail("Enter the username and both passwords (at least 8 characters each).")
+            return
+        self.button.set_sensitive(False)
+
+        def done(error):
+            if error:
+                self._fail(error)
+            else:
+                self.host.start()
+        # The keyring may ask to be unlocked first, so this must not hold up the window.
+        threading.Thread(target=lambda: (lambda e: self.post(lambda: done(e)))(self.save(self.host.config.snmp, login)), daemon=True).start()
+
+
+class Card(Gtk.Box):
+    def __init__(self, host, app):
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=6, css_classes=["card", "outpost"])
+        self.host, self.app = host, app
+        self.dot = Gtk.DrawingArea(content_width=8, content_height=8, valign=Gtk.Align.CENTER)
+        self.dot.set_draw_func(self._draw_dot)
+        self.uptime = label("", "dim-label", "numeric", x=1.0, hexpand=True)
+        self.append(box(self.dot, label(host.config.name, "name", ellipsize=Pango.EllipsizeMode.END), self.uptime))
+        self.body, self.lines, self.layout = None, [], None
+
+    def _draw_dot(self, _, c, w, h):
+        rounded(c, 0, 0, w, h, w / 2)
+        c.set_source_rgb(*rgb(DOTS[self.host.status]))
+        c.fill()
+
+    def refresh(self):
+        """Shows the latest reading."""
+        h = self.host
+        self.dot.queue_draw()
+        self.uptime.set_text(f"up {duration(h.sample.uptime)}" if h.status == LIVE else "")
+        specs = rows(h, self.app.store.settings) if h.status == LIVE else []
+        layout = (h.status, h.message, [s[:2] for s in specs])
+        if layout != self.layout:
+            self.layout = layout
+            if self.body:
+                self.remove(self.body)
+            self.lines = [ROWS[s[0]](s[1]) for s in specs]
+            self.body = box(*(self.lines or self._problem()), vertical=True)
+            self.append(self.body)
+        for w, s in zip(self.lines, specs):
+            w.show(*s[2:])
+
+    def _problem(self):
+        h = self.host
+        if h.status == LIVE:
+            return []
+        if h.status == CONNECTING:
+            return [label("Connecting…", "dim-label")]
+        form = LoginForm(h, self.app.save_login, self.app.loop.post)
+        if h.status == NEEDS_SETUP:
+            return [form]
+        retry = Gtk.Button(label="Retry", valign=Gtk.Align.START)
+        retry.connect("clicked", lambda _: h.start())
+        texts = [label("Offline, retrying"), label(h.message, "dim-label", wrap=True)] if h.status == OFFLINE else [label(h.message, wrap=True)]
+        out = [box(box(*texts, vertical=True, spacing=2, hexpand=True), retry)]
+        return out + [form] if h.status == DENIED and h.config.snmp is not None else out
+
+
+class Panel(Adw.ApplicationWindow):
+    def __init__(self, app):
+        super().__init__(application=app, title="Outpost Monitor", hide_on_close=True, resizable=False)
+        self.app, self.cards = app, {}
+        header = Adw.HeaderBar()
+        options = Gtk.Button(icon_name="preferences-system-symbolic", tooltip_text="Options", action_name="app.options")
+        menu = Gio.Menu()
+        for text, action in (("Edit machines", "app.edit"), ("Reload", "app.reload"), ("Quit", "app.quit")):
+            menu.append(text, action)
+        header.pack_start(options)
+        header.pack_end(Gtk.MenuButton(icon_name="open-menu-symbolic", menu_model=menu, tooltip_text="Menu", primary=True))
+        self.no_tray = label("No tray found. On Ubuntu, turn on the Ubuntu AppIndicators extension to see graphs in the top bar.",
+                             "dim-label", x=0.5, wrap=True, visible=False, justify=Gtk.Justification.CENTER)
+        self.error = label("", "error", wrap=True, visible=False)
+        self.columns = box(spacing=8)
+        self.content = box(self.no_tray, self.error, self.columns, vertical=True, spacing=8, margin_top=4, margin_bottom=10, margin_start=10, margin_end=10)
+        self.scroller = Gtk.ScrolledWindow(child=self.content, hscrollbar_policy=Gtk.PolicyType.NEVER, propagate_natural_height=True)
+        view = Adw.ToolbarView(content=self.scroller)
+        view.add_top_bar(header)
+        self.set_content(view)
+        self.rebuild()
+
+    def rebuild(self):
+        """After the machine list or its order changed."""
+        while child := self.columns.get_first_child():
+            self.columns.remove(child)
+        store = self.app.store
+        self.error.set_text(store.error or "")
+        self.error.set_visible(bool(store.error))
+        # Two columns from four machines up, so the panel fits a laptop screen.
+        n = 2 if len(store.hosts) > 3 else 1
+        stacks = [box(vertical=True, spacing=8, width_request=400, hexpand=True) for _ in range(n)]
+        for s in stacks:
+            self.columns.append(s)
+        self.cards = {}
+        for i, h in enumerate(store.hosts):
+            self.cards[h] = Card(h, self.app)
+            self.cards[h].refresh()
+            stacks[i % n].append(self.cards[h])
+        self.fit()
+
+    def refresh(self, host=None):
+        for c in [self.cards[host]] if host in self.cards else self.cards.values():
+            c.refresh()
+
+    def fit(self):
+        """The window follows its content, up to the height of the smallest screen."""
+        monitors = Gdk.Display.get_default().get_monitors()
+        screen = min((monitors.get_item(i).get_geometry().height for i in range(monitors.get_n_items())), default=900)
+        self.scroller.set_max_content_height(max(300, screen - 200))
+
+
+class AlertWindow(Adw.Window):
+    """The app's own alert, for when the desktop's notifications are off. Stays until dismissed."""
+
+    def __init__(self):
+        super().__init__(title="Outpost Monitor", default_width=340, resizable=False, hide_on_close=True)
+        self.items = []
+
+    def add(self, title, body, at):
+        self.items = [(title, body, at)] + self.items[:3]
+        lines = []
+        for t, b, when in self.items:
+            lines.append(box(label(t, "heading", wrap=True, hexpand=True), label(when, "dim-label", "numeric")))
+            if b:
+                lines.append(label(b, "dim-label", wrap=True))
+        dismiss = Gtk.Button(label="Dismiss", margin_top=6)
+        dismiss.connect("clicked", lambda _: self.close())
+        view = Adw.ToolbarView(content=box(*lines, dismiss, vertical=True, margin_start=14, margin_end=14, margin_bottom=14))
+        view.add_top_bar(Adw.HeaderBar())
+        self.set_content(view)
+        self.present()
+
+    def do_close_request(self):
+        self.items = []
+        self.set_visible(False)
+        return True

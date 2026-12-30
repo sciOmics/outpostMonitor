@@ -1,0 +1,211 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Puts the tray icon, the panel, the machines and the alerts together."""
+import json
+import os
+import sys
+import time
+
+import gi
+
+gi.require_version("Gtk", "4.0")
+gi.require_version("Adw", "1")
+from gi.repository import Adw, Gdk, Gio, GLib, Gtk  # noqa: E402
+
+from . import APP_ID, alerts, icon  # noqa: E402
+from .desktop import Loop, Notifier, OpenAtLogin, load_login, on_wake, save_login  # noqa: E402
+from .options import Options  # noqa: E402
+from .panel import CSS, AlertWindow, Panel  # noqa: E402
+from .snmp import Credentials  # noqa: E402
+from .store import Store  # noqa: E402
+from .tray import Tray  # noqa: E402
+from .view import cells  # noqa: E402
+
+HELP = """Usage: outpost-monitor [--background] [--test-alert] [--demo]
+       outpost-monitor --snapshot <folder> [seconds] [--demo]
+
+  --background   start without opening the panel, when there is a tray
+  --test-alert   show an alert, as the Test button does
+  --snapshot     save pictures of the panel, then quit
+  --demo         show made-up machines"""
+
+
+class App(Adw.Application):
+    def __init__(self, program, snapshot=None, demo=False):
+        flags = Gio.ApplicationFlags.HANDLES_COMMAND_LINE | (Gio.ApplicationFlags.NON_UNIQUE if snapshot else 0)
+        super().__init__(application_id=APP_ID, flags=flags)
+        self.snapshot, self.demo = snapshot, demo
+        self.loop, self.save_login, self.at_login = Loop(), save_login, OpenAtLogin(program)
+        self.panel = self.tray = self.store = self.alert_window = None
+        self.redraw_waiting = self.want_panel = False
+        self.has_tray = None  # not known yet
+
+    def do_startup(self):
+        Adw.Application.do_startup(self)
+        css = Gtk.CssProvider()
+        css.load_from_string(CSS)
+        Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        for name, f in (("options", self.show_options), ("edit", self.edit), ("reload", self.reload), ("quit", self.leave)):
+            action = Gio.SimpleAction.new(name, None)
+            action.connect("activate", lambda *_, f=f: f())
+            self.add_action(action)
+        bus = self.get_dbus_connection() or Gio.bus_get_sync(Gio.BusType.SESSION, None)
+        self.notifier = Notifier(bus, self.show_alert_window)
+        testing = {}
+        if self.snapshot:
+            # Tests can use their own machine list and SNMP login instead of the real ones.
+            login = os.environ.get("OUTPOST_SNMP")
+            testing = {"hosts_path": os.environ.get("OUTPOST_CONFIG"), "folder": self.snapshot[0]}
+            credentials = (lambda address: Credentials(**json.loads(login))) if login else load_login
+        self.store = Store(self.loop, credentials if self.snapshot else load_login, self.changed, **testing)
+        self.alerts = alerts.Alerts(self.store.settings, self.store.statuses, Gio.NetworkMonitor.get_default().get_network_available,
+                                    lambda: time.clock_gettime(time.CLOCK_BOOTTIME), self.notifier.send)
+        self.hold()
+        if self.demo:
+            from .demo import machines
+            self.store.hosts = machines()
+        else:
+            self.store.reload()
+        if self.snapshot:
+            return
+        self.tray = Tray(bus, "outpost-monitor", "Outpost Monitor", self.show_panel,
+                         [("Open", self.show_panel), None, ("Reload", lambda _: self.reload()), ("Quit", lambda _: self.leave())], self.tray_found)
+        self.changed(None)
+        GLib.timeout_add_seconds(alerts.INTERVAL, lambda: self.alerts.tick() or True)
+        self.wake = on_wake(self.store.reconnect)
+
+    def do_command_line(self, line):
+        args = line.get_arguments()[1:]
+        if self.snapshot:
+            self.show_panel()
+            GLib.timeout_add(int(self.snapshot[1] * 1000), self.take_pictures)
+        elif "--test-alert" in args:
+            self.alerts.send_test()
+        elif "--background" not in args or self.has_tray is False:
+            self.show_panel()
+        elif self.has_tray is None:
+            self.want_panel = True  # decided in tray_found
+        return 0
+
+    def do_shutdown(self):
+        if self.store:
+            self.store.stop()
+        if self.tray:
+            self.tray.close()
+        Adw.Application.do_shutdown(self)
+
+    def leave(self):
+        self.quit()
+
+    # What the user sees
+
+    def tray_found(self, found):
+        self.has_tray = found
+        if self.panel:
+            self.panel.no_tray.set_visible(not found)
+        # Without a tray there would be no sign that the app is running. At login the
+        # tray may start a little after the app, so give it a moment.
+        if self.want_panel and not found:
+            self.loop.later(15, lambda: self.show_panel() if self.has_tray is False else None)
+        self.want_panel = False
+
+    def show_panel(self, token=None):
+        if not self.panel:
+            self.panel = Panel(self)
+            self.panel.no_tray.set_visible(self.has_tray is False)
+        else:
+            self.panel.refresh()
+        if token:
+            self.panel.set_startup_id(token)
+        self.panel.present()
+
+    def changed(self, host):
+        """A machine has news, or, without one, the list or the choices changed."""
+        if self.panel and host is None:
+            self.panel.rebuild()
+        elif self.panel and self.panel.get_visible():
+            self.panel.refresh(host)
+        # Machines report one after another; draw the icon once for all of them.
+        if self.tray and not self.redraw_waiting:
+            self.redraw_waiting = True
+            self.loop.later(0.5, self.redraw_icon)
+
+    def redraw_icon(self):
+        self.redraw_waiting = False
+        self.tray.set_icon(icon.svg(cells(self.store.hosts, self.store.settings), self.store.settings))
+
+    def show_alert_window(self, title, body):
+        self.alert_window = self.alert_window or AlertWindow()
+        self.alert_window.add(title, body, time.strftime("%H:%M"))
+
+    def show_options(self):
+        self.show_panel()
+        self.options = Options(self, self.panel)
+        self.options.present()
+
+    def reload(self):
+        self.store.reload()
+
+    def edit(self):
+        editor = Gio.AppInfo.get_default_for_type("text/plain", False)
+        try:
+            if not editor:
+                raise GLib.Error("there is no text editor")
+            editor.launch([Gio.File.new_for_path(self.store.hosts_path)], self.panel.get_display().get_app_launch_context())
+        except GLib.Error as e:
+            self.store.error = f"Could not open {self.store.hosts_path}: {e.message}"
+            self.panel.rebuild()
+
+    # Pictures
+
+    def take_pictures(self):
+        folder = self.snapshot[0]
+        settings = self.store.settings
+        settings.set = settings.__setitem__  # do not save what is only for the pictures
+
+        def save(name, window):
+            s = Gtk.Snapshot()
+            Gtk.WidgetPaintable.new(window).snapshot(s, window.get_width(), window.get_height())
+            node = s.to_node()
+            if not node:
+                print(f"No {name}: nothing is drawn while the screen is locked")
+                return
+            window.get_renderer().render_texture(node, None).save_to_png(os.path.join(folder, name))
+        save("panel.png", self.panel)
+        for style, color in (("bars", "graph"), ("lines", "graph"), ("numbers", "load")):
+            settings["menuBarStyle"], settings["menuBarColor"] = style, color
+            with open(os.path.join(folder, f"icon-{style}.svg"), "wb") as f:
+                f.write(icon.svg(cells(self.store.hosts, settings), settings))
+        for h in self.store.hosts:
+            s = h.sample
+            print(h.config.name, h.status, h.message, "readings", len(h.cpu_history), s and [
+                s.cpu, s.mem_fraction, s.rx, [(v.name, v.read, v.write, v.busy) for v in s.volume_io], s.warnings], flush=True)
+        settings["menuBarStyle"], settings["menuBarColor"] = "bars", "graph"
+        self.show_options()
+        self.loop.later(1.5, lambda: (save("options.png", self.options), self.quit()))
+        return False
+
+
+def main(argv):
+    args = argv[1:]
+    if "--help" in args or "-h" in args:
+        print(HELP)
+        return 0
+    snapshot = None
+    if "--snapshot" in args:
+        rest = [a for a in args[args.index("--snapshot") + 1:] if not a.startswith("--")]
+        if not rest:
+            print(HELP)
+            return 2
+        snapshot = os.path.abspath(rest[0]), float(rest[1]) if len(rest) > 1 else 10.0
+    app = App(os.path.abspath(argv[0]), snapshot, "--demo" in args)
+    try:
+        from gi.repository import GLibUnix
+        for sig in (2, 15):
+            GLibUnix.signal_add(GLib.PRIORITY_DEFAULT, sig, lambda: app.leave() or False)
+    except (ImportError, AttributeError):
+        pass
+    return app.run([argv[0], *args])
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

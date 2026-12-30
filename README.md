@@ -2,7 +2,7 @@
 
 # Outpost Monitor
 
-A macOS menu bar app that shows live stats for your other computers: CPU, memory,
+A menu bar app for macOS and Ubuntu that shows live stats for your other computers: CPU, memory,
 disks, network, temperature, NVIDIA GPUs, and disk I/O on a Synology NAS.
 
 <picture>
@@ -10,7 +10,8 @@ disks, network, temperature, NVIDIA GPUs, and disk I/O on a Synology NAS.
   <img src="docs/panel.png" width="788" alt="The panel, with live graphs and meters for a desktop, a web server, a NAS and a laptop">
 </picture>
 
-An early version: so far it has been used on one Mac, with a handful of machines.
+An early version: so far it has been used on one Mac, with a handful of machines. The Ubuntu app is
+newer still, and has been tested on one computer.
 
 Nothing is installed on the machines it watches:
 
@@ -19,13 +20,38 @@ Nothing is installed on the machines it watches:
 
 ## Install
 
+### macOS
+
 Needs macOS 15 on Apple silicon and the Xcode Command Line Tools.
 
     ./install.sh
 
+### Ubuntu
+
+Tested on Ubuntu 26.04 with its standard GNOME desktop. Install the libraries, then the app:
+
+    sudo apt install python3-gi python3-gi-cairo python3-cryptography gir1.2-gtk-4.0 gir1.2-adw-1 gir1.2-secret-1
+    linux/install.sh
+
+The app goes into your home folder, needs no administrator rights, and appears in your list of apps.
+Run `linux/install.sh` again to update it, or `linux/install.sh --remove` to remove it.
+
+<img src="docs/ubuntu.png" width="700" alt="The panel on Ubuntu, with the graphs in the top bar">
+
+It works like the Mac app, with these differences:
+
+- The graphs in the top bar need the **Ubuntu AppIndicators** extension, which Ubuntu turns on by default.
+  If yours is off: `gnome-extensions enable ubuntu-appindicators@ubuntu.com`. Without it, open the app from
+  your list of apps; alerts still work.
+- A click on the graphs opens a small menu, and a double click opens the panel. The panel is a window of its own;
+  closing it leaves the app running.
+- NAS logins are kept in the desktop's keyring instead of the macOS keychain.
+- "Open at login" is under **Options**.
+
 ## Machines
 
-Click **Edit machines** in the panel, or edit `~/.config/outpost-monitor/hosts.json`, then click **Reload**.
+Click **Edit machines** in the panel (on Ubuntu, in the panel's menu), or edit `~/.config/outpost-monitor/hosts.json`,
+then click **Reload**. The file is the same on macOS and Ubuntu.
 
     [
       { "name": "My server", "ssh": ["-p", "2222", "user@server.example.com"] },
@@ -39,8 +65,8 @@ The key must not need a passphrase prompt, and the host must already be in `know
 
 1. DSM > Control Panel > Terminal & SNMP > SNMP: enable **SNMPv3 only**, with SHA
    authentication and AES privacy, and passwords used nowhere else.
-2. Allow UDP 161 in the DSM firewall from your Mac only.
-3. Enter the same details on the NAS card in the panel. They are kept in the macOS keychain.
+2. Allow UDP 161 in the DSM firewall from the computer that runs this app only.
+3. Enter the same details on the NAS card in the panel. They are kept in the macOS keychain, or the keyring on Ubuntu.
 
 ## Menu bar
 
@@ -62,11 +88,11 @@ Each machine has its initial and its own graphs. Click **Options** in the panel 
 ## Offline alerts
 
 You get a notification when a machine has not answered for a minute, and another when it is back.
-Machines that drop out together are announced together, and nothing is sent while the Mac itself has no
+Machines that drop out together are announced together, and nothing is sent while your own computer has no
 network or has just woken up. Turn alerts off, or mute single machines, under **Options**.
 
 If notifications are not allowed for the app in System Settings, it shows alerts in the corner of the
-screen instead, and they stay until you click them.
+screen instead, and they stay until you click them. On Ubuntu they open in a small window.
 
 ## Good to know
 
@@ -78,6 +104,9 @@ screen instead, and they stay until you click them.
 
     Tests/run.sh            # SNMP reader against a simulated NAS on localhost
     Tests/run.sh <folder> 18   # also saves pictures of the panel there
+    linux/tests/run.sh      # the Ubuntu app; its NAS tests need snmpd (sudo apt install snmpd)
+
+On Ubuntu, `linux/outpost-monitor --demo` runs the app from the repository with made-up machines.
 
 ## Layout
 
@@ -93,7 +122,14 @@ screen instead, and they stay until you click them.
 | `Sources/Synology.swift` | Turns Synology counters into rates |
 | `Sources/App.swift` | The panel |
 | `Sources/Demo.swift` | Made-up machines for the pictures |
-| `docs/make-screenshots.sh` | Remakes the pictures on this page |
+| `docs/make-screenshots.sh` | Remakes the macOS pictures on this page |
+| `linux/outpost_monitor/` | The Ubuntu app, in Python; it uses the same collector and machine list |
+| `linux/outpost_monitor/monitor.py` | Connections and retries |
+| `linux/outpost_monitor/alerts.py` | When to alert |
+| `linux/outpost_monitor/snmp.py`, `synology.py` | SNMPv3 client and NAS readings |
+| `linux/outpost_monitor/tray.py`, `icon.py` | Top bar icon |
+| `linux/outpost_monitor/panel.py`, `options.py` | The windows |
+| `linux/outpost_monitor/desktop.py` | Keyring, notifications, opening at login |
 
 ## License
 
