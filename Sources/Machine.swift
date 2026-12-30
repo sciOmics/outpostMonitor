@@ -122,7 +122,7 @@ struct MachineDetail: View {
     private var programs: some View {
         let s = host.sample, hasGPU = !(s?.gpuPrograms.isEmpty ?? true), order = model.order == .gpu && !hasGPU ? .cpu : model.order
         let list = order == .gpu ? (s?.gpuPrograms ?? []).sorted { $0.memory > $1.memory }
-            : (s?.programs ?? []).sorted { order == .cpu ? ($0.cpu ?? 0) > ($1.cpu ?? 0) : $0.memory > $1.memory }
+            : (s?.programs ?? []).filter { order == .cpu ? ($0.cpu ?? 0) >= 0.0005 : $0.memory > 0 }.sorted { order == .cpu ? ($0.cpu ?? 0) > ($1.cpu ?? 0) : $0.memory > $1.memory }
         return VStack(alignment: .leading, spacing: 8) {
             Picker("Sort by", selection: Binding(get: { order }, set: { model.order = $0 })) {
                 ForEach(MachineModel.Order.allCases.filter { $0 != .gpu || hasGPU }) { Text($0.rawValue).tag($0) }
@@ -135,7 +135,7 @@ struct MachineDetail: View {
                         if order != .gpu { Text("CPU").gridColumnAlignment(.trailing) }
                         Text(order == .gpu ? "GPU memory" : "Memory").gridColumnAlignment(.trailing)
                     }.foregroundStyle(.secondary)
-                    ForEach(list.prefix(15)) { p in
+                    ForEach(list.prefix(20)) { p in
                         GridRow {
                             Text(p.name).lineLimit(1).truncationMode(.middle)
                             Text("\(p.count)").foregroundStyle(.secondary)

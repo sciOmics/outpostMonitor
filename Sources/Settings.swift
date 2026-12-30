@@ -152,6 +152,12 @@ struct SettingsView: View {
     }
 
     var body: some View {
+        // Scrolls when it is taller than the screen.
+        ScrollView { sections }.scrollBounceBehavior(.basedOnSize)
+            .frame(width: 500).frame(maxHeight: (NSScreen.main?.visibleFrame.height ?? 900) - 40).fixedSize(horizontal: true, vertical: true)
+    }
+
+    private var sections: some View {
         VStack(alignment: .leading, spacing: 14) {
             if let e = store.configError { Text(e).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
             section("Menu bar graphs") {

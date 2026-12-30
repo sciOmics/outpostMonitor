@@ -130,8 +130,9 @@ let web = Container(name: "web", state: "running", status: "Up 2 days"), gone = 
 check("containers that never ran are fine", run(9800, 9900, at(containers: [web, old])) == [])
 check("a container that stops", run(9900, 10000, at(containers: [gone, old])) == ["pc: container web stopped"])
 check("and runs again", run(10000, 10100, at(containers: [web, old])) == ["pc: container web is running again"])
-check("removing a container is no problem", run(10100, 10200, at(containers: [old])) == [])
-check("a container that keeps restarting", run(10200, 10300, at(containers: [Container(name: "x", state: "restarting", status: "Restarting (1)")])) == ["pc: container x is restarting"])
+check("a job that finishes is no problem", run(10100, 10110, at(containers: [web, old])) + run(10110, 10195, at(containers: [Container(name: "web", state: "exited", status: "Exited (0) 1 second ago"), old])) == [])
+check("removing a container is no problem", run(10195, 10200, at(containers: [web, old])) + run(10200, 10300, at(containers: [old])) == [])
+check("a container that keeps restarting", run(10300, 10400, at(containers: [Container(name: "x", state: "restarting", status: "Restarting (1)")])) == ["pc: container x is restarting"])
 
 check("volumes named by order", SynologyReader.nameVolumes([1: "md3", 2: "dm-1"], [1: "Volume 2", 2: "Volume 1", 3: "Storage Pool 1"]) == [1: "Volume 2", 2: "Volume 1"])
 check("known volume names are kept", SynologyReader.nameVolumes([1: "/dev/vg1/volume_1", 2: "dm-4"], [1: "Volume 1", 2: "Volume 3"]) == [1: "Volume 1", 2: "Volume 3"])
