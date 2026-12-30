@@ -138,13 +138,13 @@ final class SynologyReader {
         let ids = try client.column(t + ".2"), names = try client.column(t + ".12"), models = try client.column(t + ".3")
         let status = try client.column(t + ".5"), health = try client.column(t + ".13")
         let temps = try client.column(t + ".6"), bad = try client.column(t + ".9"), life = try client.column(t + ".11")
-        return ids.sorted { $0.key < $1.key }.compactMap { i, id in
+        return ids.compactMap { i, id in
             let name = [names[i]?.string, id.string].compactMap { $0?.trimmingCharacters(in: .whitespaces) }.first { !$0.isEmpty }
             guard let name else { return nil }
             func number(_ c: [Int: SNMPValue]) -> Int? { c[i]?.double.map { Int($0) } }
             return Drive(name: name, model: (models[i]?.string ?? "").trimmingCharacters(in: .whitespaces), trouble: Self.driveTrouble(status: number(status), health: number(health)),
                          temp: temps[i]?.double.flatMap { $0 > 0 ? $0 : nil }, badSectors: number(bad).flatMap { $0 >= 0 ? $0 : nil }, life: number(life).flatMap { (0...100).contains($0) ? $0 : nil })
-        }
+        }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
     static func driveTrouble(status: Int?, health: Int?) -> String? {
         switch health { case 4: return "FAILING"; case 3: return "CRITICAL"; case 2: return "health warning"; default: break }
