@@ -76,19 +76,19 @@ struct HostCard: View {
     private func shows(_ i: PanelItem) -> Bool { options.shows(i, host.config.name) }
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
-                Circle().fill(host.color).frame(width: 7, height: 7)
-                Text(host.config.name).font(.headline)
-                Spacer()
-                if host.status == .live, let s = host.sample {
-                    Text("up \(duration(s.uptime))").foregroundStyle(.secondary)
+            Button(action: click) {
+                HStack(spacing: 6) {
+                    Circle().fill(host.color).frame(width: 7, height: 7)
+                    Text(host.config.name).font(.headline)
+                    Spacer()
+                    if host.status == .live, let s = host.sample {
+                        Text("up \(duration(s.uptime))").foregroundStyle(.secondary)
+                    }
+                    Image(systemName: options.click == .window ? "chevron.right" : isOpen ? "chevron.up" : "chevron.down").foregroundStyle(.tertiary).font(.system(size: 9, weight: .semibold))
                 }
-                Image(systemName: options.click == .window ? "chevron.right" : isOpen ? "chevron.up" : "chevron.down").foregroundStyle(.tertiary).font(.system(size: 9, weight: .semibold))
+                .contentShape(Rectangle())
             }
-            .contentShape(Rectangle())
-            .onTapGesture(perform: click)
-            .help("Show programs, containers and history")
-            .accessibilityElement(children: .combine).accessibilityAddTraits(.isButton).accessibilityAction(.default, click)
+            .buttonStyle(.plain).help("Show programs, containers and history")
             switch host.status {
             case .live: if let s = host.sample { stats(s); if isOpen { details(s) } }
             case .connecting: Text("Connecting…").foregroundStyle(.secondary)
