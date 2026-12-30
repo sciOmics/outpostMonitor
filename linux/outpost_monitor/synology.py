@@ -3,7 +3,7 @@
 import re
 import time
 
-from .model import Disk, DiskArray, DiskIO, Sample, natural
+from .model import Disk, DiskArray, DiskIO, Drive, Sample, Upkeep, natural
 from .snmp import Client
 
 UCD, SYNO = "1.3.6.1.4.1.2021", "1.3.6.1.4.1.6574"
@@ -57,6 +57,11 @@ def name_volumes(io, raid):
     return out
 
 
+def drive_trouble(status, health):
+    """What DSM's Storage Manager says is wrong with a drive, or None."""
+    return {4: "FAILING", 3: "CRITICAL", 2: "health warning"}.get(health) or {5: "CRASHED", 4: "system partition failed"}.get(status)
+
+
 def _numbers(column):
     return {i: v for i, v in column.items() if isinstance(v, float)}
 
@@ -71,7 +76,8 @@ class SynologyReader:
         self.cpu, self.net, self.volume_rates, self.drive_rates = (RateGroup() for _ in range(4))
         self.refresh_at = 0.0
         self.cores, self.ports, self.volume_names, self.drive_names = 0, {}, {}, {}
-        self.volumes, self.arrays = [], []
+        self.volumes, self.arrays, self.drives, self.upkeep = [], [], [], None
+        self.update_asked_at = None
 
     def poll(self):
         if time.monotonic() >= self.refresh_at:
@@ -93,7 +99,7 @@ class SynologyReader:
         s.load = "  ".join(f"{n(f'{UCD}.10.1.5.{i}') / 100:.2f}" for i in (1, 2, 3))
         s.uptime = n(UPTIME) / 100
         s.temp = v[SYNO + ".1.2.0"] if isinstance(v.get(SYNO + ".1.2.0"), float) else None
-        s.disks, s.arrays = self.volumes, self.arrays
+        s.disks, s.arrays, s.drives, s.upkeep = self.volumes, self.arrays, self.drives, self.upkeep
 
         rx, tx = _numbers(self.client.column(IFX + ".6")), _numbers(self.client.column(IFX + ".10"))
         rates = self.net.update({name: [rx.get(i, 0.0), tx.get(i, 0.0)] for i, name in self.ports.items()}, time.monotonic())
@@ -115,6 +121,19 @@ class SynologyReader:
         return [DiskIO(name, *out.get(name, (None, None)), min(1.0, busy[i] / 100) if i in busy else None)
                 for i, name in sorted(names.items(), key=lambda x: natural(x[1]))]
 
+    def _read_drives(self):
+        """Health as DSM's Storage Manager shows it. Models and versions differ in what they offer."""
+        ids, names, models = (_texts(self.client.column(f"{SYNO}.2.1.1.{i}")) for i in (2, 12, 3))
+        status, health, temps, bad, life = (_numbers(self.client.column(f"{SYNO}.2.1.1.{i}")) for i in (5, 13, 6, 9, 11))
+        out = []
+        for i, disk in ids.items():
+            name = names.get(i, "").strip() or disk.strip()
+            if name:
+                out.append(Drive(name, models.get(i, "").strip(), drive_trouble(status.get(i), health.get(i)),
+                                 temps[i] if temps.get(i, 0) > 0 else None, int(bad[i]) if bad.get(i, -1) >= 0 else None,
+                                 int(life[i]) if 0 <= life.get(i, -1) <= 100 else None))
+        return sorted(out, key=lambda d: natural(d.name))
+
     def _refresh_layout(self):
         """Names and sizes, which rarely change."""
         c = self.client.column
@@ -122,6 +141,12 @@ class SynologyReader:
         # Physical ports only; bonds and bridges count twice.
         self.ports = {i: n for i, n in _texts(c(IFX + ".1")).items() if n.startswith("eth")}
         self.drive_names = {i: n for i, n in _texts(c(DRIVE_IO + ".2")).items() if not n.startswith(NOT_DRIVES)}
+        self.drives = self._read_drives()
+        # The NAS may ask Synology's server for this, so once an hour is enough.
+        if self.update_asked_at is None or time.monotonic() - self.update_asked_at > 3600:
+            self.update_asked_at = time.monotonic()
+            state = self.client.get([SYNO + ".1.5.4.0"]).get(SYNO + ".1.5.4.0")
+            self.upkeep = Upkeep(system=state == 1) if isinstance(state, float) else None
         raid = SYNO + ".3.1.1"
         names, status = _texts(c(raid + ".2")), _numbers(c(raid + ".3"))
         free, total = _numbers(c(raid + ".4")), _numbers(c(raid + ".5"))

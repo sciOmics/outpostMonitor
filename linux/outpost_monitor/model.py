@@ -2,7 +2,7 @@
 """Readings, the machine list, and the parser for collector.sh. Mirrors Model.swift and Parser."""
 import json
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 
 @dataclass
@@ -66,12 +66,85 @@ class Container:
     name: str
     state: str
     status: str
+    cpu: float | None = None     # a share of the whole machine; None when it can't be read, or is not running
+    memory: float | None = None
 
     @property
     def trouble(self):
         if self.state in ("restarting", "dead"):
             return self.state
         return "unhealthy" if "(unhealthy)" in self.status else None
+
+
+@dataclass
+class Drive:
+    """A drive in a NAS. `trouble` is None when the NAS calls it healthy."""
+    name: str
+    model: str = ""
+    trouble: str | None = None
+    temp: float | None = None
+    bad_sectors: int | None = None
+    life: int | None = None      # percent; only SSDs have it
+
+
+def drive_summary(drives):
+    """"5 drives healthy · 34 to 41°C". Unhealthy ones are among the warnings."""
+    if not drives:
+        return None
+    ok, temps = sum(d.trouble is None for d in drives), [int(d.temp) for d in drives if d.temp is not None]
+    text = f"{ok} drive{'' if ok == 1 else 's'} healthy" if ok == len(drives) else f"{ok} of {len(drives)} drives healthy"
+    if temps:
+        low, high = min(temps), max(temps)
+        text += f" · {low}°C" if low == high else f" · {low} to {high}°C"
+    return text
+
+
+@dataclass
+class FailedService:
+    """A service or job that ended with an error. `program` is for jobs without a name of their own."""
+    name: str
+    program: str | None = None
+    since: float | None = None
+
+    @property
+    def key(self):
+        # With its time, so that a service that fails once more counts again.
+        return f"{self.name} {self.since or 0:.0f}"
+
+
+@dataclass
+class Message:
+    """Something the panel says about a machine. `keys` name what it is about and its state, so that a
+    message that was dismissed comes back when that changes."""
+    keys: list
+    text: str
+    urgent: bool = False
+
+
+@dataclass
+class Upkeep:
+    """What the machine itself says needs doing. Nothing here is urgent enough for an alert, except a service that fails."""
+    restart: list | None = None  # the packages that ask for a restart; None when none is needed
+    updates: int | None = None
+    security: int = 0
+    failed: list | None = None
+    system: bool = False         # a new version of the NAS's own system
+
+    def messages(self, dismissed=()):
+        def count(n, what):
+            return f"{n} {what}{'' if n == 1 else 's'}"
+        out = []
+        if self.restart is not None:
+            out.append(Message(["restart " + " ".join(self.restart)], "Restart needed"))
+        if self.security > 0:
+            out.append(Message([f"security {self.security}"], count(self.security, "security update")))
+        # Each has a key of its own, so that one more failure does not bring back the others.
+        failed = [k for k in (f"failed {f.key}" for f in self.failed or []) if k not in dismissed]
+        if failed:
+            out.append(Message(failed, count(len(failed), "failed service")))
+        if self.system:
+            out.append(Message(["dsm"], "DSM update ready"))
+        return [m for m in out if not set(m.keys) <= set(dismissed)]
 
 
 @dataclass
@@ -96,11 +169,18 @@ class Sample:
     containers: list = field(default_factory=list)
     programs: list = field(default_factory=list)
     gpu_programs: list = field(default_factory=list)
+    drives: list = field(default_factory=list)
+    upkeep: Upkeep | None = None
 
     @property
     def warnings(self):
-        return ([f"{a.name}: {a.state}" for a in self.arrays if a.state]
+        return ([f"{a.name}: {a.state}" for a in self.arrays if a.state] + [f"{d.name}: {d.trouble}" for d in self.drives if d.trouble]
                 + [f"Container {c.name}: {c.trouble}" for c in self.containers if c.trouble])
+
+    def messages(self, problems=(), dismissed=()):
+        """Everything there is to say, without what was dismissed. `problems` are those the alerts found."""
+        urgent = [Message([w], w, True) for w in self.warnings] + list(problems)
+        return [m for m in urgent if not set(m.keys) <= set(dismissed)] + (self.upkeep.messages(dismissed) if self.upkeep else [])
 
     @property
     def io_total(self):
@@ -153,6 +233,10 @@ def adding(text, config):
     return _text(_entries(text) + [{k: v for k, v in vars(config).items() if v is not None}])
 
 
+def renaming(text, old, new):
+    return _text([{**e, "name": new} if e.get("name") == old else e for e in _entries(text)])
+
+
 def removing(text, name):
     return _text([e for e in _entries(text) if e.get("name") != name])
 
@@ -197,6 +281,8 @@ class Parser:
         # Listed less often than the rest, so the last list is kept.
         self.containers, self.new_containers = [], None
         self.programs, self.new_programs, self.gpu_programs, self.new_gpu_programs = [], [], [], []
+        self.use = {}                          # container: uptime, CPU time, memory, share of the CPU
+        self.upkeep = self.new_upkeep = None
 
     def feed(self, line):
         """Returns a Sample when `line` completes one, otherwise None."""
@@ -212,6 +298,7 @@ class Parser:
             case "@begin":
                 self.cur, self.net_now, self.new_disks, self.cpu_now = Sample(), (0.0, 0.0), [], None
                 self.io_now, self.new_containers, self.new_programs, self.new_gpu_programs = {}, None, [], []
+                self.new_upkeep = None
             case "cpu":
                 # user nice system idle iowait irq softirq steal; guest time is already in user.
                 v = [num(i) for i in range(1, 9)]
@@ -256,6 +343,22 @@ class Parser:
                 p = line.rstrip("\r\n").removeprefix("container ").split("|", 2)
                 if len(p) == 3:
                     self.new_containers.append(Container(p[2], p[0], p[1]))
+            case "cuse" if len(f) >= 5:
+                # CPU time in millionths of a second; a container that restarted counts from zero again.
+                old = self.use.get(f[4], (num(1), 0.0))
+                passed, time = num(1) - old[0], num(2) - old[1]
+                share = min(1.0, time / 1e6 / passed / max(1, cur.cores)) if passed > 0 and time >= 0 else None
+                self.use[f[4]] = num(1), num(2), max(0.0, num(3)), share
+            case "upkeep":
+                self.new_upkeep = Upkeep()
+            case "restart" if self.new_upkeep:
+                self.new_upkeep.restart = f[1:]
+            case "updates" if self.new_upkeep:
+                self.new_upkeep.updates, self.new_upkeep.security = int(num(1)), int(num(2))
+            case "services" if self.new_upkeep:
+                self.new_upkeep.failed = []
+            case "failed" if self.new_upkeep and len(f) >= 3:
+                self.new_upkeep.failed = (self.new_upkeep.failed or []) + [FailedService(f[2], f[3] if len(f) > 3 else None, num(1) if num(1) > 0 else None)]
             case "@end":
                 now, prev = self.cpu_now, self.cpu_prev
                 if now and prev and now[1] > prev[1]:
@@ -274,9 +377,22 @@ class Parser:
                     self.containers = self.new_containers
                 if self.new_programs:
                     self.programs, self.gpu_programs = self.new_programs, self.new_gpu_programs
+                if self.new_upkeep:
+                    # Services that could not be listed this time stay as they were.
+                    if self.new_upkeep.failed is None and self.upkeep:
+                        self.new_upkeep.failed = self.upkeep.failed
+                    self.upkeep = self.new_upkeep
+                cur.upkeep = self.upkeep
+                self.containers = [self._used(c, cur.uptime) for c in self.containers]
                 cur.disks, cur.containers, cur.programs, cur.gpu_programs = self.disks, self.containers, self.programs, self.gpu_programs
                 return cur
         return None
+
+    def _used(self, c, uptime):
+        u = self.use.get(c.name)
+        # A reading that has stopped coming is not shown as if it were live.
+        live = u and c.state == "running" and uptime - u[0] < 20
+        return replace(c, cpu=u[3] if live else None, memory=u[2] if live else None)
 
     def _drive(self, name, seconds):
         old = self.io_prev.get(name)

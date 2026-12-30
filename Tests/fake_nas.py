@@ -32,6 +32,10 @@ def table():
                                             ("Storage Pool 1", 11, 0, 63_000)], 1):
         put(f"{S}.3.1.1.2.{i}", "string", n); put(f"{S}.3.1.1.3.{i}", "integer", st)
         put(f"{S}.3.1.1.4.{i}", "counter64", free * 10**9); put(f"{S}.3.1.1.5.{i}", "counter64", tot * 10**9)
+    for i in range(1, 6):
+        for k, v in {2: f"Disk {i}", 3: "WD120EFBX", 12: f"Drive {i}"}.items(): put(f"{S}.2.1.1.{k}.{i}", "string", v)
+        for k, v in {5: 1, 6: 33 + i, 9: 8 if i == 5 else 0, 11: -1, 13: 2 if i == 5 else 1}.items(): put(f"{S}.2.1.1.{k}.{i}", "integer", v)
+    put(f"{S}.1.5.4.0", "integer", 1)
     def io(b, rows):
         for i, (n, rd, wr, la) in enumerate(rows, 1):
             put(f"{b}.2.{i}", "string", n); put(f"{b}.8.{i}", "integer", la)

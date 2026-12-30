@@ -56,7 +56,44 @@ check("program with a space, as a share of all cores", linux.programs == [Progra
 check("GPU programs are added up", linux.gpuPrograms == [Program(name: "llama", cpu: nil, memory: 150 * mb, count: 2)], linux.gpuPrograms)
 check("containers are kept between lists", linux.containers.map(\.name) == ["web", "old job"] && linux.containers[1].state == "exited", linux.containers)
 check("no containers left", look("@begin\nuptime 104 1\ncontainers\n@end").containers.isEmpty)
+// Upkeep and containers' use, 6 seconds apart.
+_ = look("@begin\ncores 4\nuptime 200.00 1\ncontainers\ncontainer running|Up 2 days|web\ncontainer exited|Exited (0) 3 days ago|old\ncuse 200.00 1000000 104857600 web\nupkeep\nrestart libc6 linux-base\nupdates 10 5\nservices\nfailed 1798008749 run-p1.scope nice\nfailed 0 backup.service \n@end")
+let kept = look("@begin\ncores 4\nuptime 206.00 1\ncuse 206.00 13000000 209715200 web\n@end")
+check("container CPU is a share of the machine", near(kept.containers.first?.cpu, 0.5) && kept.containers.first?.memory == 200 * mb && kept.containers.last?.cpu == nil, kept.containers)
+check("upkeep is kept between looks", kept.upkeep == Upkeep(restart: ["libc6", "linux-base"], updates: 10, security: 5, failed: [FailedService(name: "run-p1.scope", program: "nice", since: 1_798_008_749), FailedService(name: "backup.service")]), kept.upkeep as Any)
+check("upkeep in a few words", kept.upkeep?.notes == ["Restart needed", "5 security updates", "2 failed services"], kept.upkeep?.notes as Any)
+check("services that can't be listed stay as they were", look("@begin\nuptime 208 1\nupkeep\n@end").upkeep == Upkeep(failed: kept.upkeep?.failed))
+check("old container use is not shown", look("@begin\nuptime 240 1\n@end").containers.first?.cpu == nil)
+check("drives in a few words", driveSummary([Drive(name: "1", temp: 34), Drive(name: "2", trouble: "FAILING", temp: 41)]) == "1 of 2 drives healthy · 34 to 41°C" && driveSummary([]) == nil)
+check("drive health", SynologyReader.driveTrouble(status: 1, health: 1) == nil && SynologyReader.driveTrouble(status: 3, health: nil) == nil && SynologyReader.driveTrouble(status: 1, health: 4) == "FAILING" && SynologyReader.driveTrouble(status: 5, health: nil) == "CRASHED")
+
+do {
+    let f = kept.upkeep!.messages([])[2].keys, one = kept.upkeep!.messages([f[0]]).map(\.text)
+    check("dismissing one failure leaves the other", one == ["Restart needed", "5 security updates", "1 failed service"], one)
+    check("dismissing all of a message hides it", kept.upkeep!.messages(Set(f)).map(\.text) == ["Restart needed", "5 security updates"])
+    var more = kept.upkeep!; more.security = 6; more.failed!.append(FailedService(name: "new.service", since: 7))
+    check("what changed comes back", more.messages(Set(kept.upkeep!.messages([]).flatMap(\.keys))).map(\.text) == ["6 security updates", "1 failed service"])
+    check("a dismissed fault stays away", linux.messages([], dismissed: ["md1: DEGRADED"]).isEmpty && linux.messages([]).map(\.urgent) == [true])
+}
 check("software RAID", linux.warnings == ["md1: DEGRADED"], linux.warnings)
+
+// The terminal script, run with a tool that prints its arguments.
+do {
+    let odd = ["-p", "2222", "me@box", "it's $HOME `x`; \"q\""], file = try TerminalSession.write("My/box", odd)
+    let mode = try FileManager.default.attributesOfItem(atPath: file.path)[.posixPermissions] as? Int
+    check("terminal script is private and named after the machine", file.lastPathComponent == "My-box.command" && mode == 0o700)
+    try Data(TerminalSession.script(odd, tool: "/usr/bin/printf").replacingOccurrences(of: "clear\n", with: "").replacingOccurrences(of: "'/usr/bin/printf'", with: "/usr/bin/printf '%s|'").utf8).write(to: file)
+    let p = Process(), o = Pipe(); p.executableURL = URL(fileURLWithPath: "/bin/sh"); p.arguments = [file.path]; p.standardOutput = o; try p.run()
+    let out = String(decoding: o.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+    check("arguments arrive unchanged", out == odd.joined(separator: "|") + "|", out)
+    check("and the script and its folder are gone", !FileManager.default.fileExists(atPath: file.deletingLastPathComponent().path))
+    check("only the given key is offered", TerminalSession.script(["-i", "/k", "h"]).contains("'-o' 'IdentitiesOnly=yes' '-i' '/k' 'h'"))
+} catch { check("terminal", false, error) }
+
+// Cards in columns.
+check("cards go left to right", cardColumns(collapsed: [false, false, false, false, false], count: 2) == [0, 1, 0, 1, 0])
+check("collapsed cards make room", cardColumns(collapsed: [false, true, false, true], count: 2) == [0, 1, 1, 0])
+check("one column", cardColumns(collapsed: [true, false], count: 1) == [0, 0])
 
 // Adding machines.
 do {
@@ -75,6 +112,11 @@ do {
     check("this Mac, once", mac.problem(taken: []) == nil && mac.problem(taken: [HostConfig(name: "x", local: true)]) != nil)
     let file = Data(#"[{"name":"A","ssh":["a"],"color":"red"}]"#.utf8), more = try MachineList.adding(file, mac.config)
     check("adding keeps the rest", String(decoding: more, as: UTF8.self) == "[\n  { \"name\": \"A\", \"color\": \"red\", \"ssh\": [\"a\"] },\n  { \"name\": \"This Mac\", \"local\": true }\n]\n", String(decoding: more, as: UTF8.self))
+    let renamed = try MachineList.renaming(more, "A", "Z")
+    check("renaming keeps the rest", String(decoding: renamed, as: UTF8.self) == String(decoding: more, as: UTF8.self).replacingOccurrences(of: "\"A\"", with: "\"Z\""), String(decoding: renamed, as: UTF8.self))
+    check("names for renaming", NewMachine.problem(renaming: "A", to: " a ", taken: ["A", "B"]) == nil && NewMachine.problem(renaming: "A", to: "b", taken: ["A", "B"]) != nil && NewMachine.problem(renaming: "A", to: " ", taken: ["A"]) != nil)
+    var labels = ["Air": "MBA", "x": "y"]; labels.rename("MacBook Air", "Air"); check("a name's earlier choices are kept", labels == ["Air": "MBA", "x": "y"])
+    labels.rename("Air", "New"); check("choices move along", labels == ["New": "MBA", "x": "y"])
     check("removing", try JSONDecoder().decode([HostConfig].self, from: MachineList.removing(more, "A")) == [mac.config])
     let known = FileManager.default.temporaryDirectory.appendingPathComponent("outpost-known-\(ProcessInfo.processInfo.processIdentifier)")
     try Data("old key".utf8).write(to: known)
@@ -103,15 +145,26 @@ do {
     h.prune(days: 30, now: day + 86400 * 30.5)
     check("old days and events are deleted, other files are not", h.events().map(\.machine) == ["pc"] && h.readings("a/b", from: 0 + day - 86400, to: day + 86400).count == 2 && FileManager.default.fileExists(atPath: keep.path))
     check("export has every column", h.export("a/b", from: day, to: day + 86400).split(separator: "\n").allSatisfy { $0.filter { $0 == "," }.count == Metric.allCases.count })
+    // Renaming to a name that has history of its own: a shared day is merged, the rest is moved.
+    for (m, t, v) in [("old", day + 60, 0.1), ("new", day + 180, 0.2), ("old", day + 300, 0.3), ("old", day + 86460, 0.4)] { var s = Sample(); s.cpu = v; h.add(m, s, at: t); h.add(m, s, at: t + 60) }
+    h.log("old", "Offline", at: day + 86400 * 1.2)
+    h.rename("old", "new")
+    var last = Sample(); last.cpu = 0.5; h.add("new", last, at: day + 86400 * 1.5)
+    let both = h.readings("new", from: day, to: day + 2 * 86400)
+    check("renaming keeps the history of both", both.map { Int(($0.values[0] ?? -1).rounded()) } == [10, 10, 20, 20, 30, 30, 40, 40], both.map { ($0.time - day, $0.values[0] ?? -1) })
+    check("in order of time", both.map(\.time) == both.map(\.time).sorted() && Set(both.map(\.time)).count == both.count)
+    check("the old folder is gone", !FileManager.default.fileExists(atPath: h.folder("old").path) && h.events("new").map(\.text) == ["Offline"] && h.events("old").isEmpty)
+    h.rename("new", "New"); let count = h.readings("New", from: day, to: day + 2 * 86400).count, folders = try FileManager.default.contentsOfDirectory(atPath: historyFolder.path)
+    check("only capitals change", count == both.count && folders.contains("New"), folders)
 } catch { check("history", false, error) }
 try? FileManager.default.removeItem(at: historyFolder)
 
 // Problem alerts, one tick every 5 seconds.
-var watch = ContainerWatch(), tracker = ProblemTracker()
+var services = ServiceWatch(), watch = ContainerWatch(), tracker = ProblemTracker()
 func at(temp: Double = 50, containers: [Container] = [], arrays: [DiskArray] = [], limit: Int = 90) -> Sample { var s = Sample(); s.temp = temp; s.containers = containers; s.arrays = arrays; return s }
 func run(_ from: Int, _ to: Int, _ s: Sample?, limit: Int = 90) -> [String] {
     stride(from: from, to: to, by: 5).flatMap { now in
-        tracker.tick(Double(now), s.map { ["pc": Problems.conditions($0, limits: { $0 == .cpuTemp ? limit : 0 }, health: true, containers: &watch)] } ?? [:]).map(\.title)
+        tracker.tick(Double(now), s.map { ["pc": Problems.conditions($0, limits: { $0 == .cpuTemp ? limit : 0 }, health: true, containers: &watch, services: &services)] } ?? [:]).map(\.title)
     }
 }
 check("a short spike is ignored", run(0, 100, at(temp: 95)) + run(100, 200, at()) == [])
@@ -120,6 +173,23 @@ check("just under the limit is not over yet", run(700, 1000, at(temp: 87)) == []
 check("offline keeps the state", run(1000, 1100, nil) == [])
 check("cooling down is announced", run(1100, 1400, at(temp: 70)) == ["pc: CPU is back to 70°C"])
 check("sleep does not count", run(1400, 1500, at(temp: 95)) + run(9000, 9100, at(temp: 95)) == [])
+do {
+    var tr = ProblemTracker(), w = ContainerWatch(), sv = ServiceWatch()
+    func shown(_ from: Int, _ to: Int, _ s: Sample) -> [Message] {
+        var out: [Message] = []
+        for now in stride(from: from, to: to, by: 5) {
+            let c = Problems.conditions(s, limits: { $0 == .cpuTemp ? 90 : 0 }, health: true, containers: &w, services: &sv)
+            _ = tr.tick(Double(now), ["pc": c]); out = Problems.toShow(c, going: tr.going("pc"))
+        }
+        return out
+    }
+    let web = Container(name: "web", state: "running", status: "Up"), bad = [DiskArray(name: "Pool 1", state: "DEGRADED", fault: true)]
+    check("a limit is marked only once it is announced", shown(0, 100, at(temp: 95, containers: [web])) == [])
+    let hot = shown(100, 300, at(temp: 96, containers: [web], arrays: bad))
+    check("and not what the panel says already", hot.map(\.text) == ["CPU is at 96°C"], hot)
+    let stopped = shown(300, 700, at(containers: [Container(name: "web", state: "exited", status: "Exited (1)")]))
+    check("a container that stopped is marked, heat is over", stopped.map(\.text) == ["Container web stopped"], stopped)
+}
 check("limit 0 is off", run(9100, 9600, at(temp: 99), limit: 0) == [])
 let bad = [DiskArray(name: "Pool 1", state: "DEGRADED", fault: true)]
 check("degraded RAID is announced quickly", run(9600, 9620, at(arrays: bad)) == ["pc: Pool 1 is DEGRADED"])
@@ -133,6 +203,17 @@ check("and runs again", run(10000, 10100, at(containers: [web, old])) == ["pc: c
 check("a job that finishes is no problem", run(10100, 10110, at(containers: [web, old])) + run(10110, 10195, at(containers: [Container(name: "web", state: "exited", status: "Exited (0) 1 second ago"), old])) == [])
 check("removing a container is no problem", run(10195, 10200, at(containers: [web, old])) + run(10200, 10300, at(containers: [old])) == [])
 check("a container that keeps restarting", run(10300, 10400, at(containers: [Container(name: "x", state: "restarting", status: "Restarting (1)")])) == ["pc: container x is restarting"])
+
+func with(_ f: [FailedService] = [], drive: Drive? = nil) -> Sample { var s = at(); s.upkeep = Upkeep(failed: f); s.drives = drive.map { [$0] } ?? []; return s }
+let f1 = FailedService(name: "a.service", since: 5), f2 = FailedService(name: "run-1.scope", program: "sh", since: 9)
+check("services that had failed before are not announced", run(20000, 20060, with([f1])) == [])
+check("a new failure is, once", run(20060, 20100, with([f1, f2])) == ["pc: sh failed"])
+check("clearing it is quiet", run(20100, 20160, with()) == [])
+check("failing once more counts again", run(20160, 20200, with([FailedService(name: "a.service", since: 50)])) == ["pc: a.service failed"])
+check("a failing drive is announced", run(20200, 20300, with(drive: Drive(name: "Drive 1", trouble: "FAILING"))) == ["pc: Drive 1: FAILING"])
+check("and when it is healthy", run(20300, 20400, with(drive: Drive(name: "Drive 1"))) == ["pc: Drive 1 is healthy again"])
+var moved2 = OfflineTracker(); _ = moved2.tick(0, live: ["a": true], online: true); _ = moved2.tick(5, live: ["a": false], online: true); moved2.rename("a", "b")
+check("an outage goes on under the new name", stride(from: 10.0, to: 80, by: 5).flatMap { moved2.tick($0, live: ["b": false], online: true).down } == ["b"])
 
 check("volumes named by order", SynologyReader.nameVolumes([1: "md3", 2: "dm-1"], [1: "Volume 2", 2: "Volume 1", 3: "Storage Pool 1"]) == [1: "Volume 2", 2: "Volume 1"])
 check("known volume names are kept", SynologyReader.nameVolumes([1: "/dev/vg1/volume_1", 2: "dm-4"], [1: "Volume 1", 2: "Volume 3"]) == [1: "Volume 1", 2: "Volume 3"])
@@ -190,7 +271,9 @@ do {
     check("CPU 25%", near(s.cpu, 0.25), s.cpu as Any)
     check("memory 25% used", near(s.memFraction, 0.25), s.memFraction)
     check("volume space", s.disks.map(\.mount) == ["Volume 1", "Volume 2"] && near(s.disks[0].total, 62.8e12))
-    check("degraded pool warns", s.warnings == ["Storage Pool 1: DEGRADED"], s.warnings)
+    check("degraded pool warns", s.warnings == ["Storage Pool 1: DEGRADED", "Drive 5: health warning"], s.warnings)
+    check("drives", s.drives.count == 5 && s.drives[4] == { var d = Drive(name: "Drive 5", model: "WD120EFBX", trouble: "health warning", temp: 38); d.badSectors = 8; return d }(), s.drives.last as Any)
+    check("DSM update", s.upkeep?.notes == ["DSM update ready"], s.upkeep as Any)
     check("network counts eth0 once", near(s.rx, 10 * mb, 0.25), s.rx as Any)
     check("temperature, cores, load", s.temp == 41 && s.cores == 4 && s.load == "1.23  0.98  0.76", s.load)
 } catch { check("polling", false, error) }

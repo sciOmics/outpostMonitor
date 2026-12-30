@@ -1,8 +1,10 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Limits, and rules for RAID and containers. Mirrors Problems.swift. Kept free of clocks and
+"""Limits, and rules for RAID, drives, containers and services. Mirrors Problems.swift. Kept free of clocks and
 system calls so it can be tested."""
 import math
 from dataclasses import dataclass
+
+from .model import Message
 
 
 @dataclass(frozen=True)
@@ -24,6 +26,8 @@ class Limit:
             case "gpuTemp":
                 many = len(s.gpus) > 1
                 return [(f"GPU {i}" if many else "GPU", g.temp) for i, g in enumerate(s.gpus, 1) if g.temp > 0]
+            case "driveTemp":
+                return [(d.name, d.temp) for d in s.drives if d.temp is not None]
             case "memory":
                 return [("Memory", s.mem_fraction * 100)] if s.mem_total > 0 else []
             case "space":
@@ -32,6 +36,7 @@ class Limit:
 
 LIMITS = [Limit("cpuTemp", "CPU temperature", "CPU °C", "°C", 95, 180, 5),
           Limit("gpuTemp", "GPU temperature", "GPU °C", "°C", 87, 180, 5),
+          Limit("driveTemp", "Drive temperature", "DRV °C", "°C", 60, 180, 5),
           Limit("memory", "Memory use", "MEM %", "%", 95, 180, 2),
           Limit("space", "Disk space used", "DSK %", "%", 90, 60, 2)]
 
@@ -87,6 +92,10 @@ class ProblemTracker:
             self.states[name] = new
         return out
 
+    def going(self, machine):
+        """Conditions of a machine that were announced and are not over."""
+        return {key for key, (alerted, _) in self.states.get(machine, {}).items() if alerted}
+
 
 class ContainerWatch:
     """Remembers which containers were seen running, so only those that stop are a problem."""
@@ -112,8 +121,29 @@ class ContainerWatch:
         return out
 
 
-def conditions(s, limits, health, watch):
-    """`limits(limit)` gives the value to use; `health`: whether RAID and containers are watched."""
+class ServiceWatch:
+    """Remembers which services had already failed when watching began, so only new failures are a problem."""
+
+    def __init__(self):
+        self.known = None
+
+    def conditions(self, failed):
+        if self.known is None:
+            self.known = {f.key for f in failed}
+        return [Condition(f"service {f.key}", True, 0, f"{f.program or f.name} failed",
+                          f"The job {f.name} ended with an error." if f.program else "A service or job ended with an error.", "")
+                for f in failed if f.key not in self.known]
+
+
+def to_show(conditions, going):
+    """What the panel should say besides `Sample.warnings` and the upkeep: limits, and containers that stopped."""
+    limits = tuple(limit.key + " " for limit in LIMITS)
+    return [Message([c.key], c.title[:1].upper() + c.title[1:], True) for c in conditions if c.key in going
+            and (c.key.startswith(limits) or c.key.startswith("container ") and c.title.endswith(" stopped"))]
+
+
+def conditions(s, limits, health, watch, services):
+    """`limits(limit)` gives the value to use; `health`: whether RAID, drives, containers and services are watched."""
     out = []
     for limit in LIMITS:
         at = limits(limit)
@@ -128,5 +158,9 @@ def conditions(s, limits, health, watch):
         # An array that is being repaired is not healthy yet, so it stays as it was.
         out += [Condition(f"array {a.name}", True if a.fault else False if a.state is None else None, 10,
                           f"{a.name} is {a.state}", "Check its drives.", f"{a.name} is healthy again") for a in s.arrays]
+        out += [Condition(f"drive {d.name}", d.trouble is not None, 60, f"{d.name}: {d.trouble}",
+                          "Check it in DSM's Storage Manager, and that your backups are up to date.", f"{d.name} is healthy again") for d in s.drives]
         out += watch.conditions(s.containers)
+        if s.upkeep and s.upkeep.failed is not None:
+            out += services.conditions(s.upkeep.failed)
     return out

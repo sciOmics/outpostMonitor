@@ -34,10 +34,14 @@ class HostMonitor:
         self.status, self.message = CONNECTING, ""
         self.last_error = ""  # what ssh said when it last failed
         self.sample = None
+        self.problems = []  # messages from the alerts, which show for as long as the alert lasts
         self.cpu_history, self.io_history, self.recent = [], [], []
         self._generation = self._failures = 0
         self._process = self._cancel_retry = None
         self._stopped = threading.Event()
+
+    def messages(self, dismissed=()):
+        return self.sample.messages(self.problems, dismissed) if self.sample else []
 
     def start(self):
         self.stop()

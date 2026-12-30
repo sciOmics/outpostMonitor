@@ -2,7 +2,8 @@
 """The Settings window. Mirrors Settings.swift."""
 from gi.repository import Adw, Gdk, Gtk, Pango
 
-from .panel import box, switch
+from .newmachine import rename_problem
+from .panel import box, label, switch
 from .problems import LIMITS
 from .store import LONGEST_LABEL
 from .view import CLICKS, COLORS, GRAPHS, LEVELS, PARTS, PLACES, STYLES, available, color
@@ -49,8 +50,9 @@ class Options(Adw.Window):
         self.buttons = box(margin_top=8)
         for text, action in ("Add machine…", "app.add"), ("Edit machine list", "app.edit"), ("Reload", "app.reload"):
             self.buttons.append(Gtk.Button(label=text, action_name=action))
-        self.remove_button = Gtk.MenuButton(label="Remove")
+        self.remove_button, self.rename_button = Gtk.MenuButton(label="Remove"), Gtk.MenuButton(label="Rename")
         self.buttons.insert_child_after(self.remove_button, self.buttons.get_first_child())
+        self.buttons.insert_child_after(self.rename_button, self.buttons.get_first_child())
         self.table = None
         self.show_table("bar")
         page.add(self.machines)
@@ -158,7 +160,8 @@ class Options(Adw.Window):
                 yield short, title, having(lambda r, p=p: available(p, r)), lambda n, p=p: s.shows_part(p, n), lambda n, on, p=p: s.show_part(p, n, on)
         else:
             for key, short, title, test in (("offlineAlertsMuted", "Offline", "Offline alerts", lambda _: True),
-                                            ("healthAlertsMuted", "Health", "Alerts about RAID and containers", lambda r: r.arrays or r.containers)):
+                                            ("healthAlertsMuted", "Health", "Alerts about drives, containers and services",
+                                             lambda r: r.arrays or r.drives or r.containers or r.upkeep and r.upkeep.failed is not None)):
                 yield short, title, having(test), lambda n, k=key: n not in s[k], lambda n, on, k=key: s.toggle(k, n, not on)
             for limit in LIMITS:
                 yield limit.short, limit.title, having(limit.values), lambda n, k=limit: self._limit_field(k, n)
@@ -202,7 +205,7 @@ class Options(Adw.Window):
         self.machines.set_description({
             "bar": "The top one is leftmost in the top bar. Click a column title to change it for every machine.",
             "panel": "Click a column title to change it for every machine.",
-            "alerts": "Temperatures and memory must stay at the limit for 3 minutes, disks for one. Clear a limit to switch it off. Health covers RAID and containers."}[where])
+            "alerts": "Temperatures and memory must stay at the limit for 3 minutes, disks for one. Clear a limit to switch it off. Health covers RAID, NAS drives, containers and services that fail."}[where])
         hosts = self.store.hosts
         grid = Gtk.Grid(column_spacing=6, row_spacing=2, margin_top=8, margin_bottom=8, margin_start=12, margin_end=12,
                         sensitive=where != "alerts" or self.settings["offlineAlerts"])
@@ -238,13 +241,40 @@ class Options(Adw.Window):
         self.table = Gtk.Frame(child=grid, visible=bool(hosts))
         self.machines.add(self.table)
         self.machines.add(self.buttons)
-        choices = box(vertical=True, spacing=0)
-        for h in hosts:
-            b = Gtk.Button(label=h.config.name + "…", css_classes=["flat"])
-            b.connect("clicked", self._remove, h)
-            choices.append(b)
-        self.remove_button.set_popover(Gtk.Popover(child=choices))
-        self.remove_button.set_sensitive(bool(hosts))
+        for button, act in (self.remove_button, self._remove), (self.rename_button, self._rename):
+            choices = box(vertical=True, spacing=0)
+            for h in hosts:
+                b = Gtk.Button(label=h.config.name + "…", css_classes=["flat"])
+                b.connect("clicked", act, h)
+                choices.append(b)
+            button.set_popover(Gtk.Popover(child=choices))
+            button.set_sensitive(bool(hosts))
+
+    def _rename(self, _, host):
+        self.rename_button.popdown()
+        old, taken = host.config.name, [h.config.name for h in self.store.hosts]
+        field, problem = Gtk.Entry(text=old, activates_default=True), label("", "error", "caption", wrap=True)
+        ask = Adw.AlertDialog(heading=f"Rename {old}", extra_child=box(field, problem, vertical=True),
+                              body="Its settings and history move to the new name. If there is history under that name already, both are kept.")
+        ask.add_response("cancel", "Cancel")
+        ask.add_response("rename", "Rename")
+        ask.set_response_appearance("rename", Adw.ResponseAppearance.SUGGESTED)
+        ask.set_default_response("rename")
+
+        def typed(_):
+            wrong = rename_problem(old, field.get_text(), taken)
+            problem.set_text(wrong or "")
+            ask.set_response_enabled("rename", not wrong)
+
+        def answered(_, answer):
+            error = self.store.rename(host, field.get_text()) if answer == "rename" else None
+            if error:
+                self.toasts.add_toast(Adw.Toast(title=error, use_markup=False))
+            self.show_table(self.where)
+        field.connect("changed", typed)
+        ask.connect("response", answered)
+        ask.set_focus(field)
+        ask.present(self)
 
     def _remove(self, _, host):
         self.remove_button.popdown()

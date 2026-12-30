@@ -15,9 +15,10 @@ from gi.repository import Adw, Gdk, Gio, GLib, Gtk  # noqa: E402
 
 from . import APP_ID, alerts, icon  # noqa: E402
 from .addmachine import AddMachine  # noqa: E402
-from .desktop import Loop, Notifier, OpenAtLogin, delete_login, load_login, on_wake, save_login  # noqa: E402
+from .desktop import Loop, Notifier, OpenAtLogin, delete_login, load_login, on_wake, open_terminal, save_login  # noqa: E402
 from .history import DAY, HistoryStore  # noqa: E402
 from .machine import MachineWindow  # noqa: E402
+from .newmachine import terminal_command  # noqa: E402
 from .options import Options  # noqa: E402
 from .panel import CSS, AlertWindow, Panel  # noqa: E402
 from .snmp import Credentials  # noqa: E402
@@ -70,7 +71,8 @@ class App(Adw.Application):
             history = None
         self.store = Store(self.loop, credentials if self.snapshot else load_login, self.changed, history=history, **testing)
         self.alerts = alerts.Alerts(self.store.settings, self.store.statuses, self.store.samples, Gio.NetworkMonitor.get_default().get_network_available,
-                                    lambda: time.clock_gettime(time.CLOCK_BOOTTIME), self.notifier.send, self.store.log)
+                                    lambda: time.clock_gettime(time.CLOCK_BOOTTIME), self.notifier.send, self.store.log, self.store.show_problems)
+        self.store.on_rename = self.renamed
         self.hold()
         if self.demo:
             from . import demo
@@ -83,7 +85,8 @@ class App(Adw.Application):
         self.tray = Tray(bus, "outpost-monitor", "Outpost Monitor", self.show_panel,
                          [("Open", self.show_panel), None, ("Reload", lambda _: self.reload()), ("Quit", lambda _: self.leave())], self.tray_found)
         self.changed(None)
-        GLib.timeout_add_seconds(alerts.INTERVAL, lambda: self.alerts.tick() or True)
+        if not self.demo:
+            GLib.timeout_add_seconds(alerts.INTERVAL, lambda: self.alerts.tick() or True)
         self.wake = on_wake(self.store.reconnect)
         self.prune()
         GLib.timeout_add_seconds(DAY, lambda: self.prune() or True)
@@ -169,6 +172,43 @@ class App(Adw.Application):
         if name not in self.machines:
             self.machines[name] = MachineWindow(self, name)
         self.machines[name].present()
+
+    def renamed(self, old, new):
+        self.alerts.rename(old, new)
+        if old in self.expanded:
+            self.expanded = self.expanded - {old} | {new}
+        if old in self.machines:
+            if new in self.machines:
+                self.machines[new].close()
+            w = self.machines[new] = self.machines.pop(old)
+            w.rename(new)
+
+    def _choose(self, change, host=None):
+        try:
+            change()
+        except OSError as e:
+            self.store.error, host = f"Could not save: {e.strerror or e}", None
+        self.changed(host)
+
+    def dismiss(self, host, keys):
+        """Hides messages until what they are about changes. None shows the hidden ones again."""
+        name, settings = host.config.name, self.store.settings
+        self._choose(lambda: settings.set_dismissed(name, {*settings.dismissed(name), *keys} if keys else ()), host)
+
+    def collapse(self, host, on, everything=False):
+        """Shows only the name of a machine, or of all of them, in the panel."""
+        settings = self.store.settings
+        names = {h.config.name for h in self.store.hosts} if everything else {host.config.name}
+        now = set(settings["panelCollapsed"])
+        self._choose(lambda: settings.set("panelCollapsed", sorted(now | names if on else now - names)))
+        self.panel.cards[host].arrow.grab_focus()  # the cards were made anew
+
+    def open_terminal(self, config):
+        try:
+            open_terminal(self.panel.get_display(), terminal_command(config.ssh))
+        except GLib.Error as e:
+            self.store.error = f"Could not open a terminal: {e.message}"
+            self.changed(None)
 
     def machine_closed(self, name):
         self.machines.pop(name, None)

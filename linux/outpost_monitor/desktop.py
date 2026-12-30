@@ -2,6 +2,7 @@
 """The desktop's own services: main loop, keyring, notifications, sleep, and opening at login."""
 import json
 import os
+import shlex
 import re
 
 import gi
@@ -100,6 +101,21 @@ class Notifier:
                 self.fallback(title, body)
         self.bus.call("org.freedesktop.Notifications", "/org/freedesktop/Notifications", "org.freedesktop.Notifications",
                       "Notify", args, None, Gio.DBusCallFlags.NONE, 10_000, None, sent)
+
+
+TERMINALS = ("xdg-terminal-exec",), ("gnome-terminal", "--"), ("x-terminal-emulator", "-e")
+
+
+def open_terminal(display, command):
+    """Runs `command`, a list, in the terminal app the user has chosen. Raises GLib.Error."""
+    start = next((t for t in TERMINALS if GLib.find_program_in_path(t[0])), None)
+    if not start:
+        raise GLib.Error("there is no terminal app")
+    # As in a .desktop file, where "%" has a meaning of its own.
+    line = shlex.join([*start, *command]).replace("%", "%%")
+    context = display.get_app_launch_context()
+    context.unsetenv("GSK_RENDERER")  # that is for this app only
+    Gio.AppInfo.create_from_commandline(line, "Terminal", Gio.AppInfoCreateFlags.SUPPORTS_STARTUP_NOTIFICATION).launch([], context)
 
 
 def on_wake(f):

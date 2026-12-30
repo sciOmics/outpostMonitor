@@ -3,7 +3,7 @@
 import time
 from math import sin
 
-from .model import GPU, Container, Disk, DiskIO, HostConfig, Program, Sample
+from .model import GPU, Container, Disk, DiskArray, DiskIO, Drive, FailedService, HostConfig, Message, Program, Sample, Upkeep
 from .monitor import HISTORY, HostMonitor
 
 MB, GB, TB, DAY = 2**20, 2**30, 2**40, 86400
@@ -20,7 +20,7 @@ def disk(mount, total, used):
 
 def desktop(i):
     return Sample(cpu=0.35 + 0.5 * wave(i, 1), cores=24, temp=67, mem_total=128 * GB, mem_avail=74 * GB, uptime=9 * DAY + 4 * 3600,
-                  load="14.20  12.85  11.40", gpus=[GPU(0.6 + 0.35 * wave(i, 4), 17.2 * GB, 24 * GB, 71)],
+                  load="14.20  12.85  11.40", gpus=[GPU(0.6 + 0.35 * wave(i, 4), 17.2 * GB, 24 * GB, 88)],
                   disks=[disk("/", 1.8 * TB, 0.46), disk("/data", 7.3 * TB, 0.78)], rx=3.4 * MB, tx=820 * 1024,
                   drive_io=[DiskIO("nvme0n1", 610 * MB * wave(i, 2.2), 120 * MB * wave(i, 2.2), 0.6 * wave(i, 2.2)),
                             DiskIO("nvme1n1", 2 * MB, 14 * MB * wave(i, 2.2), 0.04)],
@@ -28,13 +28,16 @@ def desktop(i):
                       ("python", 0.21, 18.4, 12), ("ffmpeg", 0.11, 1.9, 1), ("postgres", 0.03, 6.2, 9), ("node", 0.012, 2.1, 4),
                       ("dockerd", 0.004, 0.4, 1), ("jupyter-lab", 0.001, 3.3, 1))],
                   gpu_programs=[Program("python", None, 16.8 * GB, 2)],
-                  containers=[Container(n, "running", "Up 9 days") for n in ("database", "photos", "proxy", "wiki")]
-                  + [Container("old-import", "exited", "Exited (0) 3 weeks ago")])
+                  containers=[Container(n, "running", "Up 9 days", cpu, memory * GB) for n, cpu, memory in (
+                      ("database", 0.031, 2.4), ("photos", 0.118, 1.7), ("proxy", 0.002, 0.06), ("wiki", 0.006, 0.41))]
+                  + [Container("old-import", "exited", "Exited (0) 3 weeks ago")],
+                  upkeep=Upkeep(updates=3, failed=[]))
 
 
 def web_server(i):
     return Sample(cpu=0.05 + 0.3 * wave(i, 2.5), cores=4, mem_total=8 * GB, mem_avail=4.9 * GB, uptime=63 * DAY + 11 * 3600,
-                  load="0.42  0.38  0.35", disks=[disk("/", 150 * GB, 0.31)], rx=240 * 1024, tx=1.9 * MB)
+                  load="0.42  0.38  0.35", disks=[disk("/", 150 * GB, 0.31)], rx=240 * 1024, tx=1.9 * MB,
+                  upkeep=Upkeep(["linux-image-generic", "openssl"], 14, 5, [FailedService("nightly-backup.service", None, time.time() - 31 * 3600)]))
 
 
 def nas(i):
@@ -42,7 +45,9 @@ def nas(i):
     return Sample(cpu=0.08 + 0.2 * wave(i, 0.4), cores=4, temp=43, mem_total=16 * GB, mem_avail=11.3 * GB, uptime=41 * DAY + 7 * 3600,
                   load="1.10  0.94  0.88", disks=[disk("Volume 1", 28 * TB, 0.62)], rx=35 * MB, tx=182 * MB,
                   volume_io=[DiskIO("Volume 1", 180 * MB * w, 34 * MB * w, 0.7 * w)],
-                  drive_io=[DiskIO(f"sata{d}", 45 * MB * w, 9 * MB * w, min(1, (0.5 + 0.08 * d) * w)) for d in range(1, 5)])
+                  drive_io=[DiskIO(f"sata{d}", 45 * MB * w, 9 * MB * w, min(1, (0.5 + 0.08 * d) * w)) for d in range(1, 5)],
+                  drives=[Drive(f"Drive {d}", "8 TB hard drive", None, 35 + d, 0) for d in range(1, 5)],
+                  arrays=[DiskArray("Volume 1"), DiskArray("Storage Pool 1")], upkeep=Upkeep())
 
 
 def laptop(i):
@@ -52,7 +57,7 @@ def laptop(i):
 
 class DemoHost(HostMonitor):
     def __init__(self, name, make):
-        super().__init__(HostConfig(name), None, b"", None)
+        super().__init__(HostConfig(name, **{"snmp": "demo"} if name == "NAS" else {"ssh": ["demo"]}), None, b"", None)
         for i in range(HISTORY):
             self._accept(make(i))
 
@@ -81,4 +86,6 @@ def history(store):
 
 
 def machines():
-    return [DemoHost("Desktop", desktop), DemoHost("Web server", web_server), DemoHost("NAS", nas), DemoHost("Laptop", laptop)]
+    all_ = [DemoHost("Desktop", desktop), DemoHost("Web server", web_server), DemoHost("NAS", nas), DemoHost("Laptop", laptop)]
+    all_[0].problems = [Message(["gpuTemp GPU"], "GPU is at 88°C", True)]
+    return all_

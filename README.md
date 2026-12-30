@@ -51,7 +51,9 @@ It works like the Mac app, with these differences:
   If yours is off: `gnome-extensions enable ubuntu-appindicators@ubuntu.com`. Without it, open the app from
   your list of apps; alerts still work.
 - A click on the graphs opens a small menu, and a double click opens the panel. The panel is a window of its own;
-  closing it leaves the app running.
+  closing it leaves the app running. It has no pin or dragging of its own: GNOME moves it, and can keep it
+  in front (right-click its title, **Always on Top**).
+- Hold Alt instead of Option to collapse or expand all machines.
 - NAS logins are kept in the desktop's keyring instead of the macOS keychain.
 
 ## Machines
@@ -59,6 +61,8 @@ It works like the Mac app, with these differences:
 Click **Add machine…** in the panel, or the gear and then **Add machine…**. **Test connection** tries it
 without saving anything. If your computer has never connected to a server, it shows the server's key for you
 to check first.
+
+**Rename** in Settings gives a machine another name and keeps its settings and history.
 
 The list is kept in `~/.config/outpost-monitor/hosts.json`, which you can also edit yourself. The file is the
 same on macOS and Ubuntu:
@@ -82,22 +86,55 @@ The key must not need a passphrase prompt, and the host must already be in `know
 
 ## A closer look
 
-Click a machine in the panel to open its window. It lists the programs that use the most CPU, memory
-or GPU memory, its Docker or Podman containers, its history, and what happened.
+Click a machine, or its **…**, to open its window. It lists the programs that use the most CPU, memory
+or GPU memory, its Docker or Podman containers with the CPU and memory each uses, its health, its
+history, and what happened.
 
 | Programs | History |
 | --- | --- |
 | <img src="docs/machine-programs.png" width="400" alt="A machine's window, with programs sorted by CPU"> | <img src="docs/machine-history.png" width="400" alt="A machine's window, with graphs of the last 24 hours"> |
 
+The terminal button opens a terminal connected to that machine, with the same SSH details. Outpost itself
+still only reads: what you type there goes straight to the machine. On a Mac it uses the app that opens
+`.command` files, which is Terminal unless you changed it; on Ubuntu, your default terminal.
+
+A red triangle beside a name means something is wrong, such as a limit it is over or a failing drive. An
+orange wrench means there is something to do, such as a restart. Point at one to see what.
+The x beside a message hides it, only in Outpost, until it changes: another failed service, for example,
+or a limit that is crossed again. A machine's window can show the hidden ones again. Alerts are not affected.
+
+The arrow to the left of a machine collapses it to just its name, which still tells you if something is
+wrong. Hold Option to collapse or expand all of them.
+
 In Settings you can have a click expand the machine's card instead, and arrange the panel in one, two
 or three columns.
+
+**Health** shows what a machine says about itself. The panel mentions it too when something needs doing.
+
+<img src="docs/machine-health.png" width="400" alt="A server's Health tab: a restart is needed, 14 updates are waiting and one service has failed">
+
+- **Linux:** whether it needs a restart, how many updates are waiting, and which services and jobs have
+  failed. Restarts and updates are read from files that Ubuntu keeps; other systems may not have them.
+- **Synology NAS:** the health, temperature and bad sectors of each drive, its RAID volumes, and
+  whether a DSM update is ready.
 
 A reading is saved every minute, for 30 days unless you choose otherwise, as CSV files in
 `~/Library/Application Support/Outpost Monitor/History`, or `~/.local/state/outpost-monitor/history` on Ubuntu.
 Nothing leaves your computer. **Export CSV…** saves the range you are looking at as one file, with times in
 your time zone.
 
-Only the names of programs are read, never their arguments, which can hold passwords.
+Only the names of programs and services are read, never their arguments, which can hold passwords.
+
+## Keep it open (macOS)
+
+<img src="docs/pinned.png" width="300" alt="The pinned panel as a narrow window with one column">
+
+Drag the panel by any empty part to move it out of the way. It opens under its icon again the next time,
+unless you tick **Remember where I drag the panel** in Settings.
+
+Click the pin in the panel to keep it open as a window beside your other programs. Make it narrower or
+wider to change the number of columns. It stays in front of other windows unless you untick that, and
+opens again in the same place with the app until you close it.
 
 ## Menu bar
 
@@ -124,11 +161,13 @@ Each machine has its initial, or a short name you choose, and its own graphs. Cl
 - **Offline:** a machine has not answered for a minute, and when it is back. Machines that drop out
   together are announced together, and nothing is sent while your own computer has no network or has just
   woken up.
-- **Limits:** the CPU or GPU is too hot or memory is nearly full for 3 minutes, or a disk is nearly full.
+- **Limits:** the CPU, GPU or a NAS drive is too hot or memory is nearly full for 3 minutes, or a disk is
+  nearly full.
   You can set limits for each machine. Some processors run at 95°C by design; raise or clear the limit
   for those.
-- **Health:** a RAID volume is degraded, or a container stopped with an error, keeps restarting or is
-  unhealthy. Containers that finish normally are not reported.
+- **Health:** a RAID volume is degraded, a NAS drive is no longer healthy, a service or job failed, or a
+  container stopped with an error, keeps restarting or is unhealthy. Containers that finish normally are
+  not reported, and neither are services that had failed before the app started.
 
 If notifications are not allowed for the app in System Settings, it shows alerts in the corner of the
 screen instead, and they stay until you click them. On Ubuntu they open in a small window.
@@ -138,6 +177,12 @@ screen instead, and they stay until you click them. On Ubuntu they open in a sma
 - A refused login is never retried automatically, so fail2ban and similar tools are not triggered.
 - The app is signed locally, so after a rebuild macOS may ask again for keychain or
   local network access.
+
+## Possible future features
+
+- **Phone alerts**, through a notification service you choose. Off unless you set it up, because the
+  names of your machines would pass through that service.
+- **Website checks:** an alert when a site is down or its certificate is about to expire, checked from the Mac.
 
 ## Tests
 
@@ -157,7 +202,7 @@ On Ubuntu, `linux/outpost-monitor --demo` runs the app from the repository with 
 | `Sources/Parser.swift` | Reads what the collector prints |
 | `Sources/Machine.swift` | A machine's window |
 | `Sources/History.swift` | Saved readings and events |
-| `Sources/Problems.swift` | Limits, RAID and container rules |
+| `Sources/Problems.swift` | Limits, and rules for RAID, drives, containers and services |
 | `Sources/AddMachine.swift`, `Sources/NewMachine.swift` | Adding and testing a machine |
 | `Sources/Windows.swift` | Opens the app's windows |
 | `.github/workflows/tests.yml` | Runs the tests on GitHub |
@@ -168,6 +213,7 @@ On Ubuntu, `linux/outpost-monitor --demo` runs the app from the repository with 
 | `Sources/SNMP.swift` | SNMPv3 client |
 | `Sources/Synology.swift` | Turns Synology counters into rates |
 | `Sources/App.swift` | The panel |
+| `Sources/PanelMover.swift` | Dragging the panel |
 | `Sources/Settings.swift` | The Settings window |
 | `Sources/Colors.swift` | Menu bar colors |
 | `Sources/LoginItem.swift` | Opening at login, with a file in `~/Library/LaunchAgents` |

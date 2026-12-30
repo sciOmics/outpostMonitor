@@ -68,40 +68,82 @@ struct HostCard: View {
     @ObservedObject var host: HostMonitor
     let options: MenuBarOptions
     @Binding var expanded: Set<String>
+    @Binding var collapsed: Set<String>
+    @Binding var dismissed: [String: Set<String>]
+    /// Every machine, for collapsing them all at once.
+    let names: [String]
+    private var isCollapsed: Bool { collapsed.contains(host.config.name) }
+    private func toggleCollapsed() {
+        let n = host.config.name, all = NSEvent.modifierFlags.contains(.option)
+        if isCollapsed { if all { collapsed = [] } else { collapsed.remove(n) } } else if all { collapsed.formUnion(names) } else { collapsed.insert(n) }
+    }
+    /// What a collapsed machine still says when something is wrong.
+    private var trouble: String? {
+        switch host.status {
+        case .live: messages.first { $0.urgent }?.text
+        case .connecting: nil
+        case .offline: "Offline"
+        case .denied: "Can't connect"
+        case .needsSetup: "Needs its login"
+        }
+    }
     private var isOpen: Bool { options.click == .expand && expanded.contains(host.config.name) }
     private func click() {
         let n = host.config.name
-        if options.click == .window { Windows.shared.machine(n) } else if isOpen { expanded.remove(n) } else { expanded.insert(n) }
+        if options.click == .window { Windows.shared.machine(n) } else if isCollapsed { collapsed.remove(n) } else if isOpen { expanded.remove(n) } else { expanded.insert(n) }
     }
     private func shows(_ i: PanelItem) -> Bool { options.shows(i, host.config.name) }
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Button(action: click) {
-                HStack(spacing: 6) {
-                    Circle().fill(host.color).frame(width: 7, height: 7)
-                    Text(host.config.name).font(.headline)
-                    Spacer()
-                    if host.status == .live, let s = host.sample {
-                        Text("up \(duration(s.uptime))").foregroundStyle(.secondary)
-                    }
-                    Image(systemName: options.click == .window ? "chevron.right" : isOpen ? "chevron.up" : "chevron.down").foregroundStyle(.tertiary).font(.system(size: 9, weight: .semibold))
+            HStack(spacing: 6) {
+                Button(action: toggleCollapsed) {
+                    Image(systemName: "chevron.right").rotationEffect(.degrees(isCollapsed ? 0 : 90)).font(.system(size: 9, weight: .semibold)).foregroundStyle(.secondary)
+                        .frame(width: 12, height: 16).contentShape(Rectangle())
                 }
-                .contentShape(Rectangle())
+                .buttonStyle(.plain).help("\(isCollapsed ? "Show" : "Show only the name of") \(host.config.name). Hold Option for all machines.")
+                .accessibilityLabel("\(isCollapsed ? "Expand" : "Collapse") \(host.config.name)")
+                Button(action: click) {
+                    HStack(spacing: 6) {
+                        Circle().fill(host.color).frame(width: 7, height: 7)
+                        Text(host.config.name).font(.headline).lineLimit(1)
+                        if host.status == .live { marks }
+                        Spacer()
+                        if isCollapsed {
+                            if let trouble { Text(trouble).foregroundStyle(host.color == .gray ? AnyShapeStyle(.secondary) : AnyShapeStyle(.red)).lineLimit(1) }
+                        } else if host.status == .live, let s = host.sample {
+                            Text("up \(duration(s.uptime))").foregroundStyle(.secondary)
+                        }
+                        Image(systemName: "ellipsis").foregroundStyle(isOpen ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.secondary)).font(.system(size: 12, weight: .semibold)).frame(height: 13)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).help(isOpen ? "Hide details" : "Details: programs, containers, health and history")
+                if host.config.ssh != nil, !isCollapsed { TerminalButton(config: host.config).buttonStyle(.plain).foregroundStyle(.secondary) }
             }
-            .buttonStyle(.plain).help("Show programs, containers and history")
-            switch host.status {
-            case .live: if let s = host.sample { stats(s); if isOpen { details(s) } }
-            case .connecting: Text("Connecting…").foregroundStyle(.secondary)
-            case .offline(let m): problem("Offline, retrying", m)
-            case .denied(let m):
-                problem(m, nil)
-                if host.config.snmp != nil { setupForm }
-            case .needsSetup: setupForm
+            if !isCollapsed {
+                switch host.status {
+                case .live: if let s = host.sample { stats(s); if isOpen { details(s) } }
+                case .connecting: Text("Connecting…").foregroundStyle(.secondary)
+                case .offline(let m): problem("Offline, retrying", m)
+                case .denied(let m):
+                    problem(m, nil)
+                    if host.config.snmp != nil { setupForm }
+                case .needsSetup: setupForm
+                }
             }
         }
         .font(.system(size: 11))
         .padding(10)
         .background(RoundedRectangle(cornerRadius: 8).fill(.primary.opacity(0.05)))
+    }
+
+    private var messages: [Message] { host.messages(dismissed[host.config.name]).filter { $0.urgent || shows(.upkeep) } }
+
+    /// Red for something wrong, orange for something to do. What it is appears on hover, and below when the card is open.
+    @ViewBuilder private var marks: some View {
+        let w = messages.filter(\.urgent).map(\.text), n = messages.filter { !$0.urgent }.map(\.text)
+        if !w.isEmpty { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.red).help(w.joined(separator: "\n")).accessibilityLabel("Warning: \(w.joined(separator: ", "))") }
+        if !n.isEmpty { Image(systemName: "wrench.adjustable.fill").foregroundStyle(.orange).help(n.joined(separator: "\n")).accessibilityLabel("To do: \(n.joined(separator: ", "))") }
     }
 
     private func problem(_ title: String, _ detail: String?) -> some View {
@@ -195,7 +237,10 @@ struct HostCard: View {
     }
 
     @ViewBuilder private func stats(_ s: Sample) -> some View {
-        ForEach(s.warnings, id: \.self) { Text($0).foregroundStyle(.red).fontWeight(.medium) }
+        MessageList(messages: messages) { dismissed[host.config.name, default: []].formUnion($0) }
+        if shows(.upkeep) {
+            if let d = driveSummary(s.drives) { Text(d).foregroundStyle(.secondary) }
+        }
         if shows(.cpu) {
             Sparkline(values: host.cpuHistory)
             Meter(label: "CPU", value: s.cpu, detail: "\(s.cores) cores" + (s.temp.map { " · \(Int($0))°C" } ?? ""))
@@ -225,35 +270,110 @@ struct HostCard: View {
     }
 }
 
+/// Messages about a machine, each with an x. Those that are not urgent share a line if they fit.
+struct MessageList: View {
+    let messages: [Message], dismiss: ([String]) -> Void
+    private func line(_ m: Message) -> some View {
+        HStack(spacing: 3) {
+            Text(m.text).foregroundStyle(m.urgent ? .red : .orange).fontWeight(m.urgent ? .medium : .regular)
+            Button { dismiss(m.keys) } label: { Image(systemName: "xmark").font(.system(size: 8, weight: .semibold)).foregroundStyle(.secondary).frame(width: 14, height: 14).contentShape(Rectangle()) }
+                .buttonStyle(.plain).help("Dismiss until it changes").accessibilityLabel("Dismiss: \(m.text)")
+        }
+    }
+    var body: some View {
+        let todo = messages.filter { !$0.urgent }
+        ForEach(messages.filter(\.urgent)) { line($0) }
+        if !todo.isEmpty {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) { ForEach(todo) { line($0).fixedSize() } }
+                VStack(alignment: .leading, spacing: 2) { ForEach(todo) { line($0) } }
+            }
+        }
+    }
+}
+
+struct Tight: LabelStyle { func makeBody(configuration c: Configuration) -> some View { HStack(alignment: .firstTextBaseline, spacing: 4) { c.icon; c.title } } }
+
+/// The machines' cards, dealt out over columns.
+struct Cards: View {
+    @ObservedObject var store: Store
+    let columns: Int
+    /// Of one column; nil fills the space there is.
+    var width: CGFloat?
+    var body: some View {
+        let place = cardColumns(collapsed: store.hosts.map { store.options.collapsed.contains($0.config.name) }, count: columns)
+        HStack(alignment: .top, spacing: 8) {
+            ForEach(0..<columns, id: \.self) { c in
+                VStack(spacing: 8) {
+                    ForEach(Array(store.hosts.enumerated()).filter { place[$0.offset] == c }.map(\.element)) { HostCard(host: $0, options: store.options, expanded: $store.expanded, collapsed: $store.options.collapsed, dismissed: $store.dismissed, names: store.hosts.map(\.config.name)) }
+                }.frame(width: width).frame(maxWidth: .infinity)
+            }
+        }
+    }
+}
+
+struct TerminalButton: View {
+    let config: HostConfig
+    var body: some View {
+        Button { Windows.shared.terminal(config) } label: { Image(systemName: "terminal").font(.system(size: 11)) }
+            .help("Open a terminal on \(config.name)").accessibilityLabel("Open a terminal on \(config.name)")
+    }
+}
+struct SettingsButton: View {
+    var body: some View { Button { Windows.shared.settings() } label: { Image(systemName: "gearshape") }.help("Settings").accessibilityLabel("Settings") }
+}
+struct NoMachines: View {
+    var body: some View { VStack(spacing: 8) { Text("No machines yet").foregroundStyle(.secondary); Button("Add machine…") { Windows.shared.add() } }.padding(24).frame(width: 300) }
+}
+
+/// What a click on the menu bar icon shows.
 struct Panel: View {
     @ObservedObject var store: Store
+    @Environment(\.dismiss) private var dismiss
+    static let column = 380.0
     /// Automatic is two columns from four machines up, so the panel fits a laptop screen.
     private var columns: Int { min(store.options.columns == 0 ? (store.hosts.count > 3 ? 2 : 1) : store.options.columns, max(1, store.hosts.count)) }
     private var tallest: Double { (NSScreen.main?.visibleFrame.height ?? 900) - 70 }
     var body: some View {
         VStack(spacing: 8) {
             if let e = store.configError { Text(e).font(.system(size: 11)).foregroundStyle(.red) }
-            if store.hosts.isEmpty {
-                VStack(spacing: 8) { Text("No machines yet").foregroundStyle(.secondary); Button("Add machine…") { Windows.shared.add() } }.padding(24).frame(width: 300)
-            }
+            if store.hosts.isEmpty { NoMachines() }
             // Scrolls when it is taller than the screen.
-            ScrollView {
-                HStack(alignment: .top, spacing: 8) {
-                    ForEach(0..<columns, id: \.self) { c in
-                        VStack(spacing: 8) {
-                            ForEach(Array(store.hosts.enumerated()).filter { $0.offset % columns == c }.map(\.element)) { HostCard(host: $0, options: store.options, expanded: $store.expanded) }
-                        }.frame(width: 380)
-                    }
-                }
-            }.scrollBounceBehavior(.basedOnSize).frame(maxHeight: tallest).fixedSize(horizontal: true, vertical: true)
+            ScrollView { Cards(store: store, columns: columns, width: Self.column) }
+                .scrollBounceBehavior(.basedOnSize).frame(maxHeight: tallest).fixedSize(horizontal: true, vertical: true)
             HStack {
                 Spacer()
-                Button { Windows.shared.settings() } label: { Image(systemName: "gearshape") }.help("Settings").accessibilityLabel("Settings")
+                Button { dismiss(); Windows.shared.panel() } label: { Image(systemName: "pin") }.help("Keep open as a window").accessibilityLabel("Keep open as a window")
+                SettingsButton()
                 Button("Quit") { NSApp.terminate(nil) }
             }.controlSize(.small).font(.system(size: 11))
         }
         .padding(10)
+        .background(PanelWindowFinder())
         .fixedSize(horizontal: true, vertical: false)
+    }
+}
+
+/// The same cards in a window that can stay beside other programs. Its width decides the number of columns.
+struct PinnedPanel: View {
+    @ObservedObject var store: Store
+    static func columns(_ width: Double, _ machines: Int) -> Int { min(max(1, machines), max(1, Int((width - 12) / (Panel.column + 8)))) }
+    var body: some View {
+        VStack(spacing: 8) {
+            if let e = store.configError { Text(e).font(.system(size: 11)).foregroundStyle(.red) }
+            if store.hosts.isEmpty { NoMachines().frame(maxHeight: .infinity) } else {
+                GeometryReader { g in
+                    ScrollView { Cards(store: store, columns: Self.columns(g.size.width + 20, store.hosts.count)) }.scrollBounceBehavior(.basedOnSize)
+                }
+            }
+            HStack {
+                Toggle("Stay in front of other windows", isOn: $store.pinInFront)
+                Spacer()
+                SettingsButton()
+            }.controlSize(.small).font(.system(size: 11))
+        }
+        .padding(10)
+        .frame(minWidth: Panel.column + 20, maxWidth: .infinity, minHeight: 180, maxHeight: .infinity)
     }
 }
 
@@ -265,6 +385,7 @@ final class Delegate: NSObject, NSApplicationDelegate {
             $0 != .current && $0.bundleURL == Bundle.main.bundleURL && $0.processIdentifier < getpid()
         }) { NSApp.terminate(nil); return }
         Store.shared.begin()
+        if !Store.testing { Windows.shared.reopenPanel() }
         // `OutpostMonitor --test-alert`: show an alert after a moment, as the Test button does.
         if CommandLine.arguments.contains("--test-alert") {
             DispatchQueue.main.asyncAfter(deadline: .now() + 2) { Store.shared.alerts.sendTest() }
@@ -312,6 +433,8 @@ final class Delegate: NSObject, NSApplicationDelegate {
     // Expanded cards, without changing the saved choice.
     s.expanded = Set(s.hosts.prefix(1).map(\.config.name))
     if s.options.click == .expand { save(Panel(store: s).background(Color(nsColor: .windowBackgroundColor)), "panel-expanded.png") }
+    save(PinnedPanel(store: s).frame(width: 400, height: 640).background(Color(nsColor: .windowBackgroundColor)), "pinned.png")
+    save(PinnedPanel(store: s).frame(width: 1240, height: 420).background(Color(nsColor: .windowBackgroundColor)), "pinned-wide.png")
     for k in NewMachine.Kind.allCases {
         let m = AddModel(s)
         m.new.kind = k; m.new.name = "Render box"
@@ -330,7 +453,8 @@ final class Delegate: NSObject, NSApplicationDelegate {
     for h in s.hosts {
         let x = h.sample
         print(h.config.name, h.status, "cpu", percent(x?.cpu), "avg of last 5", percent(h.cpuHistory.isEmpty ? nil : h.cpuHistory.suffix(5).reduce(0, +) / Double(min(5, h.cpuHistory.count))),
-              "readings", h.cpuHistory.count, "mem", percent(x?.memFraction), "rx", x?.rx ?? -1, "io", x?.volumeIO.map { "\($0.name) r=\(bytes($0.read ?? -1)) w=\(bytes($0.write ?? -1)) busy=\(percent($0.busy))" } ?? [], "disks", x?.disks.map { "\($0.mount)=\(percent($0.fraction))" } ?? [])
+              "readings", h.cpuHistory.count, "mem", percent(x?.memFraction), "rx", x?.rx ?? -1, "io", x?.volumeIO.map { "\($0.name) r=\(bytes($0.read ?? -1)) w=\(bytes($0.write ?? -1)) busy=\(percent($0.busy))" } ?? [], "disks", x?.disks.map { "\($0.mount)=\(percent($0.fraction))" } ?? [],
+              "drives", x?.drives.map { "\($0.name) \($0.trouble ?? "ok") \($0.temp ?? -1) bad=\($0.badSectors ?? -1) life=\($0.life ?? -1)" } ?? [], "upkeep", x?.upkeep?.notes ?? [], "containers with use", x?.containers.filter { $0.cpu != nil }.count ?? 0)
     }
 }
 

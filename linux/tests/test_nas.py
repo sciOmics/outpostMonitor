@@ -6,7 +6,7 @@ import time
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
-from outpost_monitor import snmp  # noqa: E402
+from outpost_monitor import model, snmp  # noqa: E402
 from outpost_monitor.synology import SynologyReader  # noqa: E402
 
 PORT, MB = int(os.environ.get("NAS_PORT", 0)), 1048576
@@ -62,7 +62,10 @@ class Readings(unittest.TestCase):
         self.assertAlmostEqual(s.mem_fraction, 0.25, delta=0.01)
         self.assertEqual([d.mount for d in s.disks], ["Volume 1", "Volume 2"])
         self.assertAlmostEqual(s.disks[0].total, 62.8e12)
-        self.assertEqual(s.warnings, ["Storage Pool 1: DEGRADED"])
+        self.assertEqual(s.warnings, ["Storage Pool 1: DEGRADED", "Drive 5: health warning"])
+        self.assertEqual(len(s.drives), 5)
+        self.assertEqual(s.drives[4], model.Drive("Drive 5", "WD120EFBX", "health warning", 38, 8, None))
+        self.assertEqual([m.text for m in s.upkeep.messages()], ["DSM update ready"])
         self.assertAlmostEqual(s.rx / MB, 10, delta=2.5)
         self.assertEqual((s.temp, s.cores, s.load), (41, 4, "1.23  0.98  0.76"))
 

@@ -3,13 +3,14 @@
 import math
 import re
 
-from .monitor import CONNECTING, LIVE, NEEDS_SETUP, OFFLINE
+from .model import drive_summary
+from .monitor import CONNECTING, DENIED, LIVE, NEEDS_SETUP, OFFLINE
 
 GRAPHS = {  # key: title, short name, color
     "cpu": ("CPU", "CPU", "#3584e4"), "memory": ("Memory", "MEM", "#33d17a"), "gpu": ("GPU", "GPU", "#b45bd9"),
     "disk": ("Disk activity", "I/O", "#ff7800"), "space": ("Disk space", "DSK", "#2bb5b8")}
-# Parts of a card: title, short name. Warnings, such as a degraded RAID, always show.
-PARTS = {**{k: g[:2] for k, g in GRAPHS.items()}, "network": ("Network and load", "NET")}
+# Parts of a card: title, short name. Urgent messages, such as a degraded RAID, always show.
+PARTS = {**{k: g[:2] for k, g in GRAPHS.items()}, "network": ("Network and load", "NET"), "upkeep": ("Health and upkeep", "HLT")}
 STYLES = {"bars": ("Bars", 5), "lines": ("Lines", 25), "numbers": ("Numbers", 27)}  # title, width of each graph
 PLACES = {"beside": "Beside graphs", "under": "Under graphs"}
 CLICKS = {"window": "Opens its window", "expand": "Expands its card"}
@@ -56,6 +57,28 @@ def columns(count, settings):
     return max(1, min(count, settings["panelColumns"] or (2 if count > 3 else 1)))
 
 
+def card_columns(collapsed, count):
+    """The column for each card: the emptiest one, the leftmost if several are. Only collapsed cards count
+    as small, so that cards do not change columns when their contents do."""
+    filled, out = [0] * max(1, count), []
+    for c in collapsed:
+        out.append(filled.index(min(filled)))
+        filled[out[-1]] += 1 if c else 7
+    return out
+
+
+def messages(host, settings):
+    """What a card says about a live machine."""
+    return [m for m in host.messages(settings.dismissed(host.config.name)) if m.urgent or settings.shows_part("upkeep", host.config.name)]
+
+
+def trouble(host, settings):
+    """What a collapsed machine still says when something is wrong, or ""."""
+    if host.status == LIVE:
+        return next((m.text for m in messages(host, settings) if m.urgent), "")
+    return {OFFLINE: "Offline", DENIED: "Can't connect", NEEDS_SETUP: "Needs its login"}.get(host.status, "")
+
+
 def summary(host):
     """The first line of a machine's window."""
     s = host.sample
@@ -76,17 +99,54 @@ def programs(s, order):
     return sorted((p for p in s.programs if p.memory > 0), key=lambda p: -p.memory)
 
 
-def containers(s):
-    """(rank, container): 0 in trouble, 1 running, 2 not running. Trouble first."""
+def containers(s, order="state"):
+    """(rank, container): 0 in trouble, 1 running, 2 not running. By "state", trouble comes first; otherwise the biggest user of "cpu" or "memory"."""
     ranked = ((0 if c.trouble else 1 if c.state == "running" else 2, c) for c in s.containers)
-    return sorted(ranked, key=lambda r: (r[0], r[1].name))
+
+    def key(r):
+        v = None if order == "state" else getattr(r[1], order)
+        return (r[0] if order == "state" else 1 if v is None else -v), r[1].name
+    return sorted(ranked, key=key)
 
 
-def _details(s):
+def health(host):
+    """The Health tab: (title, lines, note, table). A line is (is it well? or None, text, since when or None);
+    a table has a row of titles first, and marks its cells as "error", "warning" or ""."""
+    s, out = host.sample, []
+    u = s.upkeep
+    if u and host.config.snmp is not None:
+        out.append(("DSM", [(not u.system, "An update is ready. Install it in DSM: Control Panel → Update & Restore." if u.system
+                             else "Up to date, or DSM has not checked.", None)], "", []))
+    elif u:
+        packages = f", for {', '.join(u.restart)}" if u.restart else ""
+        out.append(("Restart", [(u.restart is None, "Not needed" if u.restart is None else "Needed" + packages, None)], "", []))
+        out.append(("Updates", [(None, "This machine does not say. Only Ubuntu does.", None) if u.updates is None else
+                                (u.security == 0, f"{u.updates} waiting, {u.security} of them for security" if u.updates else "None waiting", None)], "", []))
+        if u.failed is not None:
+            failed = [(False, f"{f.name} ({f.program})" if f.program else f.name, f.since) for f in sorted(u.failed, key=lambda f: -(f.since or 0))]
+            note = "The machine keeps these until it restarts, or until you run systemctl reset-failed there. For your own jobs, add --user."
+            out.append(("Failed services and jobs", failed or [(True, "None", None)], note if failed else "", []))
+    if s.drives:
+        life = any(d.life is not None for d in s.drives)
+        table = [[(t, "") for t in ["Drive", "Health", "Temperature", "Bad sectors"] + ["Life left"] * life]]
+        for d in s.drives:
+            table.append([(f"{d.name}  {d.model}".strip(), ""), (d.trouble or "Healthy", "error" if d.trouble else ""),
+                          ("–" if d.temp is None else f"{int(d.temp)}°C", ""),
+                          ("–" if d.bad_sectors is None else str(d.bad_sectors), "warning" if d.bad_sectors else "")]
+                         + [("–" if d.life is None else f"{d.life}%", "")] * life)
+        out.append(("Drives", [], "", table))
+    if s.arrays:
+        out.append(("RAID", [(not a.fault, f"{a.name}: {a.state or 'healthy'}", None) for a in s.arrays], "", []))
+    return out
+
+
+def _details(s, said, upkeep):
     """The short version of the machine's window, for an expanded card."""
     def top(order, text):
         return [(p.name if p.count == 1 else f"{p.name} ×{p.count}", text(p)) for p in programs(s, order)[:5]]
-    out = [("line", "")]
+    out = [("line", "")] + [("message", (m.text, m.urgent, tuple(m.keys))) for m in said]
+    if upkeep and s.drives:
+        out.append(("note", "", drive_summary(s.drives)))
     if s.programs:
         out.append(("lists", ("Most CPU", "Most memory"), [top("cpu", lambda p: f"{p.cpu * 100:.1f}%"), top("memory", lambda p: bytes_text(p.memory))]))
         if s.gpu_programs:
@@ -98,14 +158,14 @@ def _details(s):
 
 def rows(host, settings, expanded=False):
     """The lines of a live machine's card. The first two entries of each identify it, the rest changes:
-    ("warning", text) ("spark", name, values, top) ("meter", name, value, detail, warns)
+    ("spark", name, values, top) ("meter", name, value, detail, warns)
     ("header", name, detail) ("drives", names, [(busy, tooltip)]) ("footer", "", left, right)
-    and in an expanded card ("line", "") ("lists", titles, [[(name, value)]]) ("more", "", text)"""
+    and in an expanded card ("line", "") ("message", (text, urgent, keys)) ("note", "", text) ("lists", titles, [[(name, value)]]) ("more", "", text)"""
     s = host.sample
 
     def shows(part):
         return settings.shows_part(part, host.config.name)
-    out = [("warning", w) for w in s.warnings]
+    out = []
     if shows("cpu"):
         temp = "" if s.temp is None else f" · {int(s.temp)}°C"
         out.append(("spark", "CPU", host.cpu_history, 1.0))
@@ -132,7 +192,7 @@ def rows(host, settings, expanded=False):
                 (d.busy, f"{d.name}: read {bytes_text(d.read)}/s, write {bytes_text(d.write)}/s") for d in s.drive_io]))
     if shows("network"):
         out.append(("footer", "", f"↓ {bytes_text(s.rx)}/s   ↑ {bytes_text(s.tx)}/s", f"load {s.load}"))
-    return out + (_details(s) if expanded else [])
+    return out + (_details(s, messages(host, settings), shows("upkeep")) if expanded else [])
 
 
 def graph_value(graph, s):
@@ -151,6 +211,8 @@ def graph_value(graph, s):
 
 
 def available(part, s):
+    if part == "upkeep":
+        return s.upkeep is not None or bool(s.drives)
     return part == "network" or graph_value(part, s) is not None
 
 

@@ -10,6 +10,7 @@ struct OfflineTracker {
     private struct State { var seenLive = false, since: Double?, alerted = false }
     private var states: [String: State] = [:]
     private var lastTick: Double?
+    mutating func rename(_ old: String, _ new: String) { states.rename(old, new) }
 
     /// - Parameters:
     ///   - live: every watched machine, and whether it is answering.
@@ -56,13 +57,17 @@ final class Alerts: NSObject, ObservableObject, UNUserNotificationCenterDelegate
     @Published var muted = Set(UserDefaults.standard.stringArray(forKey: "offlineAlertsMuted") ?? []) {
         didSet { UserDefaults.standard.set(Array(muted), forKey: "offlineAlertsMuted") }
     }
-    /// Machines whose RAID and containers are not watched.
+    /// Machines whose RAID, drives, containers and services are not watched.
     @Published var healthMuted = Set(UserDefaults.standard.stringArray(forKey: "healthAlertsMuted") ?? []) {
         didSet { UserDefaults.standard.set(Array(healthMuted), forKey: "healthAlertsMuted") }
     }
     /// Limits that differ from the usual ones, by machine and `Limit`.
     @Published var limits = UserDefaults.standard.dictionary(forKey: "alertLimits") as? [String: [String: Int]] ?? [:] {
         didSet { UserDefaults.standard.set(limits, forKey: "alertLimits") }
+    }
+    func rename(_ old: String, _ new: String) {
+        muted.rename(old, new); healthMuted.rename(old, new); limits.rename(old, new)
+        tracker.rename(old, new); problems.rename(old, new); watches.rename(old, new); services.rename(old, new)
     }
     func limit(_ l: Limit, _ machine: String) -> Int { limits[machine]?[l.rawValue] ?? l.usual }
     /// Notifications are not allowed for this app, so `banner` shows alerts instead.
@@ -71,8 +76,10 @@ final class Alerts: NSObject, ObservableObject, UNUserNotificationCenterDelegate
 
     private var tracker = OfflineTracker(), timer: Timer?, online = true
     private let path = NWPathMonitor()
-    private var problems = ProblemTracker(), watches: [String: ContainerWatch] = [:]
+    private var problems = ProblemTracker(), watches: [String: ContainerWatch] = [:], services: [String: ServiceWatch] = [:]
     private var statuses: () -> [String: Bool] = { [:] }, samples: () -> [String: Sample] = { [:] }
+    /// Called with what the panel should say about a machine, such as a limit it is over.
+    var show: (_ machine: String, _ problems: [Message]) -> Void = { _, _ in }
     /// Called for every event, also when no alert is sent for it.
     var log: (_ machine: String, _ text: String) -> Void = { _, _ in }
 
@@ -105,9 +112,10 @@ final class Alerts: NSObject, ObservableObject, UNUserNotificationCenterDelegate
 
         var conditions: [String: [Condition]] = [:]
         for (name, s) in samples() {
-            conditions[name] = Problems.conditions(s, limits: { limit($0, name) }, health: !healthMuted.contains(name), containers: &watches[name, default: ContainerWatch()])
+            conditions[name] = Problems.conditions(s, limits: { limit($0, name) }, health: !healthMuted.contains(name), containers: &watches[name, default: ContainerWatch()], services: &services[name, default: ServiceWatch()])
         }
         let events = problems.tick(now, conditions)
+        for (name, c) in conditions { show(name, Problems.toShow(c, going: problems.going(name))) }
         for e in events { log(e.machine, String(e.title.dropFirst(e.machine.count + 2))) }
         // Several at once, for example when Docker stops, are one alert for each machine.
         if enabled {

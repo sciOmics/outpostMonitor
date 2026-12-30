@@ -68,6 +68,24 @@ class NewMachine:
         return HostConfig(name, ssh=(["-i", key] if key else []) + (["-p", port] if port else []) + [f"{user}@{address}" if user else address])
 
 
+def rename_problem(old, new, taken):
+    """What is wrong with a new name for a machine that is in the list, or None."""
+    if not new.strip():
+        return "Give it a name."
+    if any(n != old and n.casefold() == new.strip().casefold() for n in taken):
+        return f"There already is a machine named {new.strip()}."
+    return None
+
+
+def terminal_command(ssh):
+    """What to run in a terminal to work on a machine. What is typed there is between the user and the
+    machine; the app takes no part in it. When ssh can't connect, the window stays open to say why."""
+    # With a key file, only that key is offered: servers ban addresses after a few wrong ones.
+    only = ["-o", "IdentitiesOnly=yes"] if any(a.startswith("-i") for a in ssh) else []
+    wait = '"$@"; s=$?; [ $s = 255 ] && { printf "\\nPress Enter to close. "; read -r _; }; exit $s'
+    return ["/bin/sh", "-c", wait, "ssh", monitor.SSH, *only, *map(os.path.expanduser, ssh)]
+
+
 @dataclass
 class ServerKey:
     """The key a server shows the first time. It is saved only after the user has seen it."""

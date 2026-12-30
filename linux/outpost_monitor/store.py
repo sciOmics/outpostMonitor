@@ -5,18 +5,22 @@ import json
 import os
 import shutil
 import tempfile
+from dataclasses import replace
 
 from . import resource
-from .model import adding, parse_hosts, removing, reordered
+from .model import adding, parse_hosts, removing, renaming, reordered
 from .monitor import DENIED, LIVE, NEEDS_SETUP, HostMonitor
+from .newmachine import rename_problem
 
 FOLDER = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "outpost-monitor")
 # The same choices, under the same names, as the macOS app keeps. menuBarGraphs is for machines without
 # an entry in menuBarMachineGraphs; panelHidden lists the parts left out of each machine's card;
+# panelCollapsed: machines of which it shows only the name; dismissedMessages: the `keys` of Message, by machine;
 # panelColumns 0 is automatic; historyDays 0 is off; alertLimits holds those that differ from the usual ones.
 DEFAULTS = {"menuBarColor": "mono", "menuBarColors": {}, "menuBarStyle": "bars", "menuBarGraphs": ["cpu", "memory", "disk"],
             "menuBarHidden": [], "menuBarMachineGraphs": {}, "panelHidden": {},
             "menuBarNamePlace": "beside", "menuBarLabels": {}, "panelClick": "window", "panelColumns": 0,
+            "panelCollapsed": [], "dismissedMessages": {},
             "offlineAlerts": True, "offlineAlertsMuted": [], "healthAlertsMuted": [], "alertLimits": {}, "historyDays": 30}
 LONGEST_LABEL = 12
 
@@ -51,6 +55,9 @@ class Settings(dict):
 
     def set(self, key, value):
         self[key] = value
+        self.save()
+
+    def save(self):
         write_atomically(self.path, json.dumps(self, indent=2, ensure_ascii=False) + "\n")
 
     def toggle(self, key, item, on):
@@ -78,6 +85,25 @@ class Settings(dict):
         own = self["alertLimits"].get(machine)
         self.set("alertLimits", {**self["alertLimits"], machine: {**(own if isinstance(own, dict) else {}), limit.key: value}})
 
+    def dismissed(self, machine):
+        return self._of("dismissedMessages", machine, [])
+
+    def set_dismissed(self, machine, keys):
+        self.set("dismissedMessages", {k: v for k, v in self["dismissedMessages"].items() if k != machine} | ({machine: sorted(keys)} if keys else {}))
+
+    def rename(self, old, new):
+        """Gives one machine's choices to another name. What was chosen earlier for a machine of that
+        name is kept where this one has no choice of its own."""
+        for key, usual in DEFAULTS.items():
+            if key in ("menuBarGraphs", "menuBarColors"):
+                continue  # these are not about machines
+            now = self[key]
+            if isinstance(usual, dict) and old in now:
+                self[key] = {k: v for k, v in now.items() if k not in (old, new)} | {new: now[old]}
+            elif isinstance(usual, list) and old in now:
+                self[key] = [x for x in now if x not in (old, new)] + [new]
+        self.save()
+
     def _of(self, key, machine, usual):
         chosen = self[key].get(machine)
         return chosen if isinstance(chosen, list) else usual
@@ -101,6 +127,7 @@ class Store:
     def __init__(self, loop, credentials, on_change=lambda host: None, folder=FOLDER, hosts_path=None, history=None):
         """`on_change(host)` is called when a machine changes, `on_change(None)` when the list does."""
         self.history = history
+        self.on_rename = lambda old, new: None
         self.loop, self.credentials, self.on_change = loop, credentials, on_change
         self.hosts_path = hosts_path or os.path.join(folder, "hosts.json")
         self.settings = Settings(os.path.join(folder, "settings.json"))
@@ -110,6 +137,7 @@ class Store:
 
     def reload(self):
         self.stop()
+        before = [h.config for h in self.hosts]
         self.hosts, self.error = [], None
         try:
             if not os.path.exists(self.hosts_path):
@@ -117,6 +145,12 @@ class Store:
                 write_atomically(self.hosts_path, "[\n]\n")
             with open(self.hosts_path, encoding="utf-8") as f:
                 configs = parse_hosts(f.read())
+            # A machine renamed in the file: the same connection, under a name that was not there before.
+            for c in configs:
+                if all(b.name != c.name for b in before):
+                    old = next((b.name for b in before if replace(c, name=b.name) == b and all(x.name != b.name for x in configs)), None)
+                    if old is not None:
+                        self._carry(old, c.name)
             self.hosts = [self._monitor(c) for c in configs]
         except (OSError, ValueError) as e:
             self.error = f"Could not read hosts.json: {e}"
@@ -126,8 +160,31 @@ class Store:
 
     def _monitor(self, config):
         h = HostMonitor(config, self.loop, self.collector, self.credentials, self.on_change)
-        h.on_sample = lambda s: self.history.add(config.name, s) if self.history and self.settings["historyDays"] > 0 else None
+
+        def sampled(s):
+            self._forget_dismissed(h)
+            if self.history and self.settings["historyDays"] > 0:
+                self.history.add(config.name, s)
+        h.on_sample = sampled
         return h
+
+    def _forget_dismissed(self, h):
+        """Forgets dismissed messages that no longer apply, so they are shown if they come up again."""
+        dismissed = self.settings.dismissed(h.config.name)
+        if dismissed:
+            now = {k for m in h.messages() for k in m.keys}
+            if not now.issuperset(dismissed):
+                try:
+                    self.settings.set_dismissed(h.config.name, now.intersection(dismissed))
+                except OSError:
+                    pass  # it is tried again with the next change
+
+    def show_problems(self, machine, messages):
+        """What the alerts found, such as a limit a machine is over."""
+        for h in self.hosts:
+            if h.config.name == machine and h.problems != messages:
+                h.problems = messages
+                self.on_change(h)
 
     def log(self, machine, text):
         if self.history and self.settings["historyDays"] > 0:
@@ -173,6 +230,27 @@ class Store:
             self.on_change(None)
             self.hosts[-1].start()
         return error
+
+    def rename(self, host, name):
+        """Gives a machine another name, with its settings and history. Returns an error text, or None."""
+        old, new = host.config.name, name.strip()
+        if new == old:
+            return None
+        error = rename_problem(old, new, [h.config.name for h in self.hosts]) or self._save(lambda text: renaming(text, old, new))
+        if not error:
+            host.config.name = new
+            self._carry(old, new)
+            self.on_change(None)
+        return error
+
+    def _carry(self, old, new):
+        try:
+            self.settings.rename(old, new)
+        except OSError as e:
+            self.error = f"Could not save the settings: {e.strerror or e}"
+        if self.history:
+            self.history.rename(old, new)
+        self.on_rename(old, new)
 
     def remove(self, host):
         """Returns the address of an SNMP login that is no longer needed, or None."""

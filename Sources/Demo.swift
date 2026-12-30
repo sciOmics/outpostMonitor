@@ -30,15 +30,15 @@ enum Demo {
         }
         func disk(_ m: String, _ total: Double, _ f: Double) -> Disk { Disk(mount: m, total: total, used: total * f, avail: total * (1 - f)) }
         func machine(_ name: String, _ make: (Int) -> Sample) -> HostMonitor {
-            let h = HostMonitor(HostConfig(name: name, ssh: nil, snmp: nil))
+            let h = HostMonitor(HostConfig(name: name, ssh: name == "NAS" ? nil : ["demo"], snmp: name == "NAS" ? "demo" : nil))
             h.show((0..<HostMonitor.historyLength).map(make))
             return h
         }
-        return [
+        let all = [
             machine("Desktop") { i in
                 var s = Sample(); s.cpu = 0.35 + 0.5 * wave(i, 1); s.cores = 24; s.temp = 67
                 s.memTotal = 128 * gb; s.memAvail = 74 * gb; s.uptime = 9 * 86400 + 4 * 3600; s.load = "14.20  12.85  11.40"
-                s.gpus = [GPU(util: 0.6 + 0.35 * wave(i, 4), memUsed: 17.2 * gb, memTotal: 24 * gb, temp: 71)]
+                s.gpus = [GPU(util: 0.6 + 0.35 * wave(i, 4), memUsed: 17.2 * gb, memTotal: 24 * gb, temp: 88)]
                 s.disks = [disk("/", 1.8 * tb, 0.46), disk("/data", 7.3 * tb, 0.78)]
                 s.rx = 3.4 * mb; s.tx = 820 * 1024
                 let d = wave(i, 2.2)
@@ -46,7 +46,8 @@ enum Demo {
                 s.programs = [("python", 0.21, 18.4, 12), ("ffmpeg", 0.11, 1.9, 1), ("postgres", 0.03, 6.2, 9), ("node", 0.012, 2.1, 4), ("dockerd", 0.004, 0.4, 1), ("jupyter-lab", 0.001, 3.3, 1)]
                     .map { Program(name: $0.0, cpu: $0.1, memory: $0.2 * gb, count: $0.3) }
                 s.gpuPrograms = [Program(name: "python", memory: 16.8 * gb, count: 2)]
-                s.containers = ["database", "photos", "proxy", "wiki"].map { Container(name: $0, state: "running", status: "Up 9 days") } + [Container(name: "old-import", state: "exited", status: "Exited (0) 3 weeks ago")]
+                s.containers = [("database", 0.031, 2.4), ("photos", 0.118, 1.7), ("proxy", 0.002, 0.06), ("wiki", 0.006, 0.41)].map { Container(name: $0.0, state: "running", status: "Up 9 days", cpu: $0.1, memory: $0.2 * gb) } + [Container(name: "old-import", state: "exited", status: "Exited (0) 3 weeks ago")]
+                s.upkeep = Upkeep(updates: 3, failed: [])
                 return s
             },
             machine("Web server") { i in
@@ -54,6 +55,7 @@ enum Demo {
                 s.memTotal = 8 * gb; s.memAvail = 4.9 * gb; s.uptime = 63 * 86400 + 11 * 3600; s.load = "0.42  0.38  0.35"
                 s.disks = [disk("/", 150 * gb, 0.31)]
                 s.rx = 240 * 1024; s.tx = 1.9 * mb
+                s.upkeep = Upkeep(restart: ["linux-image-generic", "openssl"], updates: 14, security: 5, failed: [FailedService(name: "nightly-backup.service", since: Date().timeIntervalSince1970 - 31 * 3600)])
                 return s
             },
             machine("NAS") { i in
@@ -64,6 +66,9 @@ enum Demo {
                 s.volumeIO = [DiskIO(name: "Volume 1", read: 180 * mb * w, write: 34 * mb * w, busy: 0.7 * w)]
                 s.driveIO = (1...4).map { DiskIO(name: "sata\($0)", read: 45 * mb * w, write: 9 * mb * w, busy: min(1, (0.5 + 0.08 * Double($0)) * w)) }
                 s.rx = 35 * mb; s.tx = 182 * mb
+                s.drives = (1...4).map { Drive(name: "Drive \($0)", model: "8 TB hard drive", temp: 35 + Double($0), badSectors: 0) }
+                s.arrays = [DiskArray(name: "Volume 1"), DiskArray(name: "Storage Pool 1")]
+                s.upkeep = Upkeep()
                 return s
             },
             machine("Laptop") { i in
@@ -74,5 +79,7 @@ enum Demo {
                 return s
             },
         ]
+        all[0].problems = [Message(keys: ["gpuTemp GPU"], text: "GPU is at 88°C", urgent: true)]
+        return all
     }
 }

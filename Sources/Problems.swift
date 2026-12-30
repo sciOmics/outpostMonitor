@@ -3,12 +3,12 @@ import Foundation
 
 /// A limit that can be set for each machine. 0 switches it off.
 enum Limit: String, CaseIterable, Identifiable {
-    case cpuTemp, gpuTemp, memory, space
+    case cpuTemp, gpuTemp, driveTemp, memory, space
     var id: String { rawValue }
-    var title: String { switch self { case .cpuTemp: "CPU temperature"; case .gpuTemp: "GPU temperature"; case .memory: "Memory use"; case .space: "Disk space used" } }
-    var short: String { switch self { case .cpuTemp: "CPU °C"; case .gpuTemp: "GPU °C"; case .memory: "MEM %"; case .space: "DSK %" } }
-    var unit: String { self == .cpuTemp || self == .gpuTemp ? "°C" : "%" }
-    var usual: Int { switch self { case .cpuTemp: 95; case .gpuTemp: 87; case .memory: 95; case .space: 90 } }
+    var title: String { switch self { case .cpuTemp: "CPU temperature"; case .gpuTemp: "GPU temperature"; case .driveTemp: "Drive temperature"; case .memory: "Memory use"; case .space: "Disk space used" } }
+    var short: String { switch self { case .cpuTemp: "CPU °C"; case .gpuTemp: "GPU °C"; case .driveTemp: "DRV °C"; case .memory: "MEM %"; case .space: "DSK %" } }
+    var unit: String { self == .cpuTemp || self == .gpuTemp || self == .driveTemp ? "°C" : "%" }
+    var usual: Int { switch self { case .cpuTemp: 95; case .gpuTemp: 87; case .driveTemp: 60; case .memory: 95; case .space: 90 } }
     /// How long it must last. Heat and memory come in short spikes; a full disk does not.
     var hold: Double { self == .space ? 60 : 180 }
     /// How far below the limit it must fall to count as over, so it cannot flicker around the limit.
@@ -19,6 +19,7 @@ enum Limit: String, CaseIterable, Identifiable {
         switch self {
         case .cpuTemp: s.temp.map { [("CPU", $0)] } ?? []
         case .gpuTemp: s.gpus.enumerated().map { (s.gpus.count > 1 ? "GPU \($0 + 1)" : "GPU", $1.temp) }.filter { $0.1 > 0 }
+        case .driveTemp: s.drives.compactMap { d in d.temp.map { (d.name, $0) } }
         case .memory: s.memTotal > 0 ? [("Memory", s.memFraction * 100)] : []
         case .space: s.disks.map { ($0.mount, $0.fraction * 100) }
         }
@@ -69,7 +70,10 @@ struct ProblemTracker {
         }
         return out
     }
+    /// Conditions of a machine that were announced and are not over.
+    func going(_ machine: String) -> Set<String> { Set((states[machine] ?? [:]).filter(\.value.alerted).keys) }
     mutating func forget(_ machine: String) { states[machine] = nil }
+    mutating func rename(_ old: String, _ new: String) { states.rename(old, new) }
 }
 
 /// Remembers which containers were seen running, so only those that stop are a problem.
@@ -92,8 +96,26 @@ struct ContainerWatch {
     }
 }
 
+/// Remembers which services had already failed when watching began, so only new failures are a problem.
+struct ServiceWatch {
+    private var known: Set<String>?
+    mutating func conditions(_ list: [FailedService]) -> [Condition] {
+        // With its time, so that a service that fails once more counts again.
+        func key(_ s: FailedService) -> String { "\(s.name) \(s.since ?? 0)" }
+        guard let known else { self.known = Set(list.map(key)); return [] }
+        return list.filter { !known.contains(key($0)) }.map { s in
+            Condition(key: "service \(key(s))", wrong: true, hold: 0, title: "\(s.program ?? s.name) failed", detail: s.program == nil ? "A service or job ended with an error." : "The job \(s.name) ended with an error.", over: "")
+        }
+    }
+}
+
 enum Problems {
-    static func conditions(_ s: Sample, limits: (Limit) -> Int, health: Bool, containers: inout ContainerWatch) -> [Condition] {
+    /// What the panel should say besides `Sample.warnings` and the upkeep notes: limits, and containers that stopped.
+    static func toShow(_ conditions: [Condition], going: Set<String>) -> [Message] {
+        conditions.filter { c in going.contains(c.key) && (Limit.allCases.contains { c.key.hasPrefix($0.rawValue + " ") } || c.key.hasPrefix("container ") && c.title.hasSuffix(" stopped")) }
+            .map { Message(keys: [$0.key], text: $0.title.prefix(1).uppercased() + $0.title.dropFirst(), urgent: true) }
+    }
+    static func conditions(_ s: Sample, limits: (Limit) -> Int, health: Bool, containers: inout ContainerWatch, services: inout ServiceWatch) -> [Condition] {
         var out = Limit.allCases.flatMap { l -> [Condition] in
             let limit = Double(limits(l))
             guard limit > 0 else { return [] }
@@ -108,7 +130,9 @@ enum Problems {
         if health {
             // An array that is being repaired is not healthy yet, so it stays as it was.
             out += s.arrays.map { a in Condition(key: "array \(a.name)", wrong: a.fault ? true : a.state == nil ? false : nil, hold: 10, title: "\(a.name) is \(a.state ?? "")", detail: "Check its drives.", over: "\(a.name) is healthy again") }
+            out += s.drives.map { d in Condition(key: "drive \(d.name)", wrong: d.trouble != nil, hold: 60, title: "\(d.name): \(d.trouble ?? "")", detail: "Check it in DSM's Storage Manager, and that your backups are up to date.", over: "\(d.name) is healthy again") }
             out += containers.conditions(s.containers)
+            if let f = s.upkeep?.failed { out += services.conditions(f) }
         }
         return out
     }

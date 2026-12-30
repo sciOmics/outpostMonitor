@@ -60,12 +60,18 @@ def sentence(names, what):
 
 
 class Alerts:
-    def __init__(self, settings, statuses, samples, online, clock, send, log=lambda machine, text: None):
+    def __init__(self, settings, statuses, samples, online, clock, send, log=lambda machine, text: None, show=lambda machine, messages: None):
         """`statuses()` gives machine name -> answering, `samples()` the latest reading of those that are.
-        `send(title, body)` shows an alert. `log` gets every event, also when no alert is sent for it."""
+        `send(title, body)` shows an alert. `log` gets every event, also when no alert is sent for it.
+        `show` gets what the panel should say about a machine, such as a limit it is over."""
         self.settings, self.statuses, self.samples, self.online, self.clock = settings, statuses, samples, online, clock
-        self.send, self.log = send, log
-        self.tracker, self.problems, self.watches = OfflineTracker(), problems.ProblemTracker(), {}
+        self.send, self.log, self.show = send, log, show
+        self.tracker, self.problems, self.watches, self.services = OfflineTracker(), problems.ProblemTracker(), {}, {}
+
+    def rename(self, old, new):
+        for d in self.tracker.states, self.problems.states, self.watches, self.services:
+            if old in d:
+                d[new] = d.pop(old)
 
     def tick(self):
         now, on = self.clock(), self.settings["offlineAlerts"]
@@ -77,9 +83,12 @@ class Alerts:
             if on and names:
                 self.send(sentence(names, what), detail)
 
-        events = self.problems.tick(now, {n: problems.conditions(
+        found = {n: problems.conditions(
             s, lambda limit, n=n: self.settings.limit(limit, n), n not in self.settings["healthAlertsMuted"],
-            self.watches.setdefault(n, problems.ContainerWatch())) for n, s in self.samples().items()})
+            self.watches.setdefault(n, problems.ContainerWatch()), self.services.setdefault(n, problems.ServiceWatch())) for n, s in self.samples().items()}
+        events = self.problems.tick(now, found)
+        for n, conditions in found.items():
+            self.show(n, problems.to_show(conditions, self.problems.going(n)))
         together = {}
         for e in events:
             self.log(e.machine, e.text)

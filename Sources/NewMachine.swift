@@ -31,6 +31,13 @@ struct NewMachine: Equatable {
         return nil
     }
 
+    /// What is wrong with a new name for a machine that is in the list, or nil.
+    static func problem(renaming old: String, to new: String, taken: [String]) -> String? {
+        if trim(new).isEmpty { return "Give it a name." }
+        if taken.contains(where: { $0 != old && $0.caseInsensitiveCompare(trim(new)) == .orderedSame }) { return "There already is a machine named \(trim(new))." }
+        return nil
+    }
+
     var config: HostConfig {
         let n = Self.trim(name), a = Self.trim(address), u = Self.trim(user), p = Self.trim(port), k = Self.trim(key)
         switch kind {
@@ -90,5 +97,28 @@ enum ServerKeys {
         if end > 0 { try h.seek(toOffset: end - 1); if try h.read(upToCount: 1) != Data("\n".utf8) { text = "\n" + text } }
         try h.seekToEnd()
         try h.write(contentsOf: Data(text.utf8))
+    }
+}
+
+/// A terminal connected to a machine. What is typed there is between the user and the machine; the app takes no part in it.
+enum TerminalSession {
+    private static func quoted(_ s: String) -> String { "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'" }
+
+    /// A script for the terminal app. It deletes itself first, so nothing is left behind.
+    static func script(_ ssh: [String], tool: String = "/usr/bin/ssh") -> String {
+        // With a key file, only that key is offered: servers ban addresses after a few wrong ones.
+        let args = (ssh.contains { $0.hasPrefix("-i") } ? ["-o", "IdentitiesOnly=yes"] : []) + ssh.map { ($0 as NSString).expandingTildeInPath }
+        return "#!/bin/sh\nrm -f \"$0\"; rmdir \"$(dirname \"$0\")\"\nclear\nexec \(([tool] + args).map(quoted).joined(separator: " "))\n"
+    }
+
+    /// The script's file. Its name is the title of the window in some terminal apps.
+    static func write(_ name: String, _ ssh: [String]) throws -> URL {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("outpost-terminal-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        let safe = String(name.map { "/:\0".contains($0) ? "-" : $0 })
+        let file = folder.appendingPathComponent((safe.hasPrefix(".") ? "_" : "") + safe + ".command")
+        try Data(script(ssh).utf8).write(to: file)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: file.path)
+        return file
     }
 }

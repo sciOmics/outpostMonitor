@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""A machine's window: programs, containers, history and events. Mirrors Machine.swift."""
+"""A machine's window: programs, containers, health, history and events. Mirrors Machine.swift."""
 import threading
 import time
 
@@ -7,11 +7,12 @@ from gi.repository import Adw, Gio, GLib, Gtk, Pango, PangoCairo
 
 from .history import DAY, METRICS, points, round_top, ticks
 from .icon import rgb, rounded
-from .panel import BLUE, DOTS, box, label, switch
-from .view import bytes_text, containers, percent, programs, summary
+from .panel import BLUE, DOTS, MessageRow, box, label, switch
+from .view import bytes_text, containers, health, percent, programs, summary
 
-TABS = {"programs": "Programs", "containers": "Containers", "history": "History", "events": "Events"}
+TABS = {"programs": "Programs", "containers": "Containers", "health": "Health", "history": "History", "events": "Events"}
 ORDERS = {"cpu": "CPU", "memory": "Memory", "gpu": "GPU memory"}
+CONTAINER_ORDERS = {"state": "Status", "cpu": "CPU", "memory": "Memory"}
 # Title, length, and seconds for each point, which makes about 170 to 290 points.
 SPANS = {"day": ("24 hours", DAY, 300), "week": ("7 days", 7 * DAY, 3600), "month": ("30 days", 30 * DAY, 14400)}
 
@@ -32,10 +33,11 @@ def _scroll(child):
 class Table(Gtk.Grid):
     """Rows of texts. The labels are kept, so updating it does not move what the user is looking at."""
 
-    def __init__(self, wide):
-        """`wide`: the column that takes the room that is left, and is shortened when there is too little."""
+    def __init__(self, wide, left=()):
+        """`wide`: the column that takes the room that is left, and is shortened when there is too little.
+        Columns after it are aligned right, except those in `left`."""
         super().__init__(column_spacing=16, row_spacing=5, margin_end=12)
-        self.wide, self.cells = wide, []
+        self.wide, self.left, self.cells = wide, left, []
 
     def set_rows(self, rows):
         """`rows`: lists of (text, CSS classes)."""
@@ -44,7 +46,7 @@ class Table(Gtk.Grid):
                 self.cells.append([])
             for x, (text, *classes) in enumerate(row):
                 if x == len(self.cells[y]):
-                    w = Gtk.Label(xalign=0 if x <= self.wide else 1, hexpand=x == self.wide)
+                    w = Gtk.Label(xalign=0 if x <= self.wide or x in self.left else 1, hexpand=x == self.wide)
                     if x == self.wide:
                         w.set_ellipsize(Pango.EllipsizeMode.MIDDLE)
                     self.cells[y].append(w)
@@ -152,16 +154,19 @@ class MachineWindow(Adw.Window):
     def __init__(self, app, name):
         super().__init__(application=app, title=name, default_width=680, default_height=600)
         self.app, self.name = app, name
-        self.tab, self.order, self.span = None, "cpu", "day"
+        self.tab, self.order, self.container_order, self.span = None, "cpu", "state", "day"
         self.shown = self.events = self.cancel = None  # what the page below was made for
         self.charts, self.found, self.range = [], [], (0, 1)
         self.loaded, self.asked = False, 0
         self.dot = Gtk.DrawingArea(content_width=8, content_height=8, valign=Gtk.Align.CENTER)
         self.dot.set_draw_func(self._draw_dot)
         self.summary = label("", "dim-label", "numeric", ellipsize=Pango.EllipsizeMode.END)
-        self.warnings = label("", "error", "heading", wrap=True, visible=False)
+        self.summary.set_hexpand(True)
+        self.terminal = Gtk.Button(label="Open terminal")
+        self.terminal.connect("clicked", lambda _: app.open_terminal(self.host.config) if self.host else None)
+        self.said, self.messages = None, box(vertical=True, spacing=4, css_classes=["messages"])
         self.tabs, self.page = box(), box(vertical=True, vexpand=True)
-        self.toasts = Adw.ToastOverlay(child=box(box(self.dot, self.summary), self.warnings, self.tabs, self.page, vertical=True, spacing=10,
+        self.toasts = Adw.ToastOverlay(child=box(box(self.dot, self.summary, self.terminal), self.messages, self.tabs, self.page, vertical=True, spacing=10,
                                                  margin_top=6, margin_bottom=16, margin_start=16, margin_end=16))
         view = Adw.ToolbarView(content=self.toasts)
         view.add_top_bar(Adw.HeaderBar())
@@ -173,6 +178,11 @@ class MachineWindow(Adw.Window):
     @property
     def host(self):
         return next((h for h in self.app.store.hosts if h.config.name == self.name), None)
+
+    def rename(self, name):
+        self.name = name
+        self.set_title(name)
+        self.load()
 
     def _closing(self, _):
         self.asked += 1  # drops what is still being loaded
@@ -192,18 +202,38 @@ class MachineWindow(Adw.Window):
         h, s = self.host, self.host.sample if self.host else None
         self.dot.queue_draw()
         self.summary.set_text(summary(h) if h else f"{self.name} is no longer in the machine list.")
-        warnings = s.warnings if s else []
-        self.warnings.set_text("\n".join(warnings))
-        self.warnings.set_visible(bool(warnings))
-        has = {"programs": bool(s.programs) if s else bool(h and (h.config.ssh or h.config.local)), "containers": bool(s and s.containers)}
+        self.terminal.set_visible(bool(h and h.config.ssh))
+        self._show_messages(h)
+        has = {"programs": bool(s.programs) if s else bool(h and (h.config.ssh or h.config.local)), "containers": bool(s and s.containers),
+               "health": bool(s and (s.upkeep or s.drives or s.arrays))}
         tabs = [t for t in TABS if has.get(t, True)]
         tab = self.tab if self.tab in tabs else tabs[0]
-        layout = (tabs, tab, self.order, bool(s and s.gpu_programs))
+        layout = (tabs, tab, self.order, bool(s and s.gpu_programs), self.container_order)
         if layout != self.shown:
             self.shown = layout
             self._build(tabs, tab)
         if tab in ("programs", "containers") and s:
             self.table.set_rows(self._programs(s) if tab == "programs" else self._containers(s))
+        elif tab == "health":
+            self._show_health(health(h))
+
+    def _show_messages(self, h):
+        dismissed = self.app.store.settings.dismissed(self.name)
+        said = [(m.text, m.urgent, tuple(m.keys)) for m in h.messages(dismissed)] if h else []
+        if (said, bool(dismissed)) == self.said:
+            return
+        self.said = said, bool(dismissed)
+        while child := self.messages.get_first_child():
+            self.messages.remove(child)
+        for m in said:
+            row = MessageRow(m)
+            row.dismiss = lambda keys: self.app.dismiss(self.host, keys)
+            self.messages.append(row)
+        if dismissed:
+            again = Gtk.Button(label="Show dismissed messages again", halign=Gtk.Align.START, css_classes=["flat", "caption"])
+            again.connect("clicked", lambda _: self.app.dismiss(self.host, None))
+            self.messages.append(again)
+        self.messages.set_visible(bool(said or dismissed))
 
     def _build(self, tabs, tab):
         for b in (self.tabs, self.page):
@@ -215,14 +245,19 @@ class MachineWindow(Adw.Window):
             has_gpu = self.shown[3]
             if not has_gpu and self.order == "gpu":
                 self.order = "cpu"
-                self.shown = (*self.shown[:2], "cpu", False)
+                self.shown = (*self.shown[:2], "cpu", False, self.container_order)
             self.page.append(box(label("Sort by", "dim-label"), switch({o: t for o, t in ORDERS.items() if o != "gpu" or has_gpu}, self.order, lambda o: self._choose(order=o))))
             self.table = Table(0)
             self.page.append(_scroll(self.table))
             self.page.append(label("Programs with the same name are added up. CPU is the share of the whole machine. Updated every 6 seconds.", "dim-label", "caption", wrap=True))
         elif tab == "containers":
-            self.table = Table(1)
+            self.page.append(box(label("Sort by", "dim-label"), switch(CONTAINER_ORDERS, self.container_order, lambda o: self._choose(container_order=o))))
+            self.table = Table(1, left=(4,))
             self.page.append(_scroll(self.table))
+            self.page.append(label("CPU is the share of the whole machine. Updated every 6 seconds, status every 30.", "dim-label", "caption", wrap=True))
+        elif tab == "health":
+            self.health, self.blocks = None, box(vertical=True, spacing=16, margin_end=12)
+            self.page.append(_scroll(self.blocks))
         elif tab == "history":
             self.hovered = label("", "dim-label", "numeric", x=1.0, hexpand=True)
             self.export = Gtk.Button(label="Export CSV…")
@@ -234,9 +269,35 @@ class MachineWindow(Adw.Window):
         else:
             self._show_events()
 
-    def _choose(self, tab=None, order=None):
-        self.tab, self.order = tab or self.tab, order or self.order
+    def _choose(self, tab=None, order=None, container_order=None):
+        self.tab, self.order, self.container_order = tab or self.tab, order or self.order, container_order or self.container_order
         self.refresh()
+
+    def _show_health(self, blocks):
+        if blocks == self.health:
+            return
+        self.health = blocks
+        while child := self.blocks.get_first_child():
+            self.blocks.remove(child)
+        for title, lines, note, table in blocks:
+            out = box(label(title, "heading"), vertical=True, spacing=5)
+            for well, text, since in lines:
+                line = box(label(text, *(["dim-label"] if well is None else []), wrap=True, selectable=well is False))
+                if well is not None:
+                    icon = Gtk.Image(icon_name="object-select-symbolic" if well else "dialog-warning-symbolic", valign=Gtk.Align.START,
+                                     css_classes=["success" if well else "warning"])
+                    icon.update_property([Gtk.AccessibleProperty.LABEL], ["Good" if well else "Needs attention"])
+                    line.prepend(icon)
+                if since:
+                    line.append(label(_when(since), "dim-label", "numeric", x=1.0, hexpand=True))
+                out.append(line)
+            if table:
+                grid = Table(0, left=(1,))
+                grid.set_rows([[(text, *(["dim-label"] if y == 0 else [mark, "numeric"] if mark else ["numeric"])) for text, mark in row] for y, row in enumerate(table)])
+                out.append(grid)
+            if note:
+                out.append(label(note, "dim-label", "caption", wrap=True, selectable=True))
+            self.blocks.append(out)
 
     def _programs(self, s):
         gpu, by_cpu = self.order == "gpu", self.order == "cpu"
@@ -247,7 +308,10 @@ class MachineWindow(Adw.Window):
         return rows
 
     def _containers(self, s):
-        return [[("●", ("error", "success", "dim-label")[rank]), (c.name,), (c.status, "error" if rank == 0 else "dim-label")] for rank, c in containers(s)]
+        by = self.container_order
+        return [[("",), ("Container", "dim-label"), ("CPU", "dim-label"), ("Memory", "dim-label"), ("Status", "dim-label")]] + [
+            [("●", ("error", "success", "dim-label")[rank]), (c.name,), ("–" if c.cpu is None else f"{c.cpu * 100:.1f}%", "numeric", *["heading"] * (by == "cpu")),
+             (bytes_text(c.memory), "numeric", *["heading"] * (by == "memory")), (c.status, "error" if rank == 0 else "dim-label")] for rank, c in containers(s, by)]
 
     # History and events
 
@@ -315,7 +379,7 @@ class MachineWindow(Adw.Window):
         while child := self.page.get_first_child():
             self.page.remove(child)
         if not self.events:
-            self.page.append(label("Nothing has happened yet. Outages, limits, RAID and container problems are listed here." if self.loaded else "Loading…",
+            self.page.append(label("Nothing has happened yet. Outages, limits, and problems with drives, containers and services are listed here." if self.loaded else "Loading…",
                                    "dim-label", x=0.5, wrap=True, vexpand=True))
             return
         table = Table(1)

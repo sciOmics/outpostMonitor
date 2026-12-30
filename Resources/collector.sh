@@ -65,6 +65,59 @@ page=$(getconf PAGESIZE 2>/dev/null || echo 4096); tick=$(getconf CLK_TCK 2>/dev
 containers=
 for c in docker podman; do command -v $c >/dev/null 2>&1 && command -v timeout >/dev/null 2>&1 && { containers=$c; break; }; done
 
+# CPU time and memory of each running container, from its control group. Quicker than
+# "docker stats", which takes two seconds. Memory is counted as Docker does.
+cg=/sys/fs/cgroup; me=$(id -u); running=
+usage() {
+  set --
+  while read -r id _; do
+    for d in "$cg/system.slice/docker-$id.scope" "$cg/docker/$id" "$cg/machine.slice/libpod-$id.scope" \
+             "$cg/user.slice/user-$me.slice/user@$me.service/user.slice/libpod-$id.scope"; do
+      [ -r "$d/cpu.stat" ] && [ -r "$d/memory.stat" ] && { set -- "$@" "$d/cpu.stat" "$d/memory.current" "$d/memory.stat"; break; }
+    done
+  done <<LIST
+$running
+LIST
+  [ $# -gt 0 ] && printf '%s\n' "$running" | awk -v at="$(cut -d' ' -f1 /proc/uptime)" '
+    FNR == NR { name[$1] = $2; next }
+    FNR == 1 { id = FILENAME; sub(/\/[^\/]*$/, "", id); sub(/^.*\//, "", id); sub(/^[a-z]+-/, "", id); sub(/\.scope$/, "", id) }
+    /^usage_usec/ { cpu[id] = $2 }
+    /^[0-9]+$/ { mem[id] = $1 }
+    /^inactive_file/ { mem[id] -= $2 }
+    END { for (id in cpu) printf "cuse %s %.0f %.0f %s\n", at, cpu[id], mem[id], name[id] }' - "$@" 2>/dev/null
+}
+
+# "failed <since, in seconds since 1970, or 0> <service> <program, for jobs that have no name of their own>"
+failures() {
+  command -v systemctl >/dev/null 2>&1 && command -v timeout >/dev/null 2>&1 || return
+  for scope in --system --user; do
+    units=$(timeout 5 systemctl $scope --failed --no-legend --plain 2>/dev/null) || continue
+    # Says that listing them worked, even if there are none.
+    [ $scope = --system ] && echo "services"
+    units=$(printf '%s\n' "$units" | awk '{print $1}' | head -50); [ -n "$units" ] || continue
+    # shellcheck disable=SC2086  # one argument for each service
+    about=$(timeout 5 systemctl $scope show --timestamp=unix -p Id -p Description -p StateChangeTimestamp $units 2>/dev/null) || about=
+    if [ -z "$about" ]; then printf '%s\n' "$units" | sed 's/^/failed 0 /'; continue; fi
+    # Of a systemd-run command only the program is reported, never its arguments.
+    printf '%s\n\n' "$about" | awk '
+      /^Id=/ { id = substr($0, 4) }
+      /^StateChangeTimestamp=@/ { since = substr($0, 23) }
+      /^Description=\[systemd-run\] / { n = split($2, part, "/"); program = part[n] }
+      /^$/ { if (id != "") print "failed", since + 0, id, id ~ /^run-/ ? program : ""; id = ""; since = 0; program = "" }'
+  done
+}
+
+# What a Linux machine says about its own upkeep. Updates are those that Ubuntu itself last counted.
+upkeep() {
+  echo "upkeep"
+  [ -e /var/run/reboot-required ] && echo "restart $(sort -u /var/run/reboot-required.pkgs 2>/dev/null | tr '\n' ' ')"
+  awk '
+    /^[0-9]+ (update|package)s? can be (applied|updated)/ && !found { all = $1; found = 1 }
+    /^[0-9]+ (of these )?updates? (is|are) (a )?(standard )?security update/ { security = $1 }
+    END { if (found) print "updates", all, security + 0 }' /var/lib/update-notifier/updates-available 2>/dev/null
+  failures
+}
+
 n=0; before=
 while :; do
   echo "@begin"
@@ -109,13 +162,16 @@ while :; do
   # "[UU]" is a healthy software RAID; a missing drive shows as "_".
   awk '/^md/ {name = $1} match($0, /\[[U_]+\]/) {print "array", name, substr($0, RSTART, RLENGTH) ~ /_/ ? "DEGRADED" : "ok"}' /proc/mdstat 2>/dev/null
   if [ $((n % 15)) -eq 0 ]; then
-    if [ -n "$containers" ] && list=$(timeout 5 $containers ps -a --format '{{.State}}|{{.Status}}|{{.Names}}' 2>/dev/null); then
+    if [ -n "$containers" ] && list=$(timeout 5 $containers ps -a --no-trunc --format '{{.State}}|{{.Status}}|{{.Names}}|{{.ID}}' 2>/dev/null); then
       # The first line says that listing them worked, even if there are none.
-      echo "containers"; [ -n "$list" ] && echo "$list" | sed 's/^/container /'
+      echo "containers"; [ -n "$list" ] && echo "$list" | sed 's/|[^|]*$//; s/^/container /'
+      running=$(echo "$list" | awk -F'|' '$1 == "running" {print $NF, $(NF - 1)}')
     fi
     awk '$1 ~ /^\/dev\// && $3 ~ /^(ext[234]|btrfs|xfs)$/ && !seen[$1]++ {print $2}' /proc/mounts |
       while read -r m; do df -kP "$m" 2>/dev/null | awk 'NR==2 {print "disk", $2, $3, $4, $6}'; done
   fi
+  [ $((n % 3)) -eq 0 ] && [ -n "$running" ] && usage
+  [ $((n % 30)) -eq 0 ] && upkeep
   echo "@end"
   n=$((n + 1))
   sleep 2

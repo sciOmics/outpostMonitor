@@ -25,9 +25,10 @@ expect "programs" '^proc [0-9.]+ [0-9]+ [0-9]+ [^ ]'
 if [ "$(uname)" = Darwin ]; then expect "processor" '^cpupct [0-9]'; else
   expect "processor" '^cpu +[0-9]'
   expect "network" '^net [0-9]+ [0-9]+$'
+  expect "upkeep" '^upkeep$'
 fi
 # Anything else would be a new kind of line, or an error that ended up in the output.
-if grep -Ev '^(@begin|@end|cpu|cpupct|cores|mem|load|uptime|net|io|temp|gpu|disk|proc|gproc|array|containers|container)( |$)' "$T/out"; then echo "FAIL unknown lines"; failed=1; fi
+if grep -Ev '^(@begin|@end|cpu|cpupct|cores|mem|load|uptime|net|io|temp|gpu|disk|proc|gproc|array|containers|container|cuse|upkeep|restart|updates|services|failed)( |$)' "$T/out"; then echo "FAIL unknown lines"; failed=1; fi
 [ -s "$T/err" ] && { echo "Errors it printed:"; head -20 "$T/err"; }
 if [ $failed = 0 ]; then echo "ALL PASSED"; else echo "--- output"; head -60 "$T/out"; fi
 exit $failed

@@ -45,6 +45,7 @@ METRICS = [
     Metric("disk_write", "Disk write", "B/s", lambda s: _io(s, "write")),
     Metric("net_in", "Network in", "B/s", lambda s: s.rx),
     Metric("net_out", "Network out", "B/s", lambda s: s.tx)]
+DAY_FILE = re.compile(r"\d{4}-\d\d-\d\d\.csv")
 HEADER = "time," + ",".join(m.key for m in METRICS) + "\n"
 
 
@@ -91,6 +92,46 @@ def _line(cells):
     return out.getvalue()
 
 
+def _replace(path, text):
+    with open(path + ".new", "w", encoding="utf-8", newline="") as f:
+        f.write(text)
+    os.replace(path + ".new", path)
+
+
+def merged(*texts):
+    """Files of the same day as one, in order of time. Columns are matched by name."""
+    rows = {}
+    for text in texts:
+        lines = text.splitlines()
+        names = lines[0].split(",") if lines else []
+        columns = [names.index(m.key) if m.key in names else None for m in METRICS]
+        for line in lines[1:]:
+            c = line.split(",")
+            if parse_time(c[0]) is not None:
+                rows[c[0]] = ",".join([c[0]] + [c[i] if i is not None and i < len(c) else "" for i in columns]) + "\n"
+    return HEADER + "".join(rows[t] for t in sorted(rows))
+
+
+def _move_folder(old, new):
+    # Where capitals do not matter, two names can be the same folder.
+    if not os.path.exists(new) or os.path.samefile(old, new):
+        os.rename(old, new)
+        return
+    for name in os.listdir(old):
+        a, b = os.path.join(old, name), os.path.join(new, name)
+        if not os.path.exists(b):
+            os.rename(a, b)
+        elif DAY_FILE.fullmatch(name):
+            texts = []
+            for path in a, b:
+                with open(path, encoding="utf-8", errors="replace") as f:
+                    texts.append(f.read())
+            _replace(b, merged(*texts))
+            os.unlink(a)
+    if not os.listdir(old):
+        os.rmdir(old)
+
+
 class HistoryStore:
     def __init__(self, root):
         self.root, self.minutes = root, {}  # machine -> minute, sums, counts
@@ -106,9 +147,7 @@ class HistoryStore:
         index = int((time.time() if now is None else now) // 60)
         m = self.minutes.get(machine)
         if m and m[0] != index:
-            stamp = utc(m[0] * 60)
-            means = [total / n if n else None for total, n in zip(m[1], m[2])]
-            self._append(os.path.join(self.folder(machine), stamp[:10] + ".csv"), f"{stamp},{_numbers(means)}\n", HEADER)
+            self._write(machine, m)
             m = None
         if not m:
             m = self.minutes[machine] = index, [0.0] * len(METRICS), [0] * len(METRICS)
@@ -117,6 +156,11 @@ class HistoryStore:
             if v is not None:
                 m[1][i] += v
                 m[2][i] += 1
+
+    def _write(self, machine, minute):
+        stamp = utc(minute[0] * 60)
+        means = [total / n if n else None for total, n in zip(minute[1], minute[2])]
+        self._append(os.path.join(self.folder(machine), stamp[:10] + ".csv"), f"{stamp},{_numbers(means)}\n", HEADER)
 
     def log(self, machine, text, now=None):
         self._append(os.path.join(self.root, "events.csv"), _line([utc(time.time() if now is None else now), machine, text]), "time,machine,event\n")
@@ -131,6 +175,33 @@ class HistoryStore:
                 pass  # a full disk must not stop the app
         self.work.submit(write)
 
+    def rename(self, old, new):
+        """Moves a machine's readings and events to another name. If there are readings under that name already, both are kept."""
+        if old in self.minutes:
+            if new in self.minutes:
+                self._write(new, self.minutes[new])
+            self.minutes[new] = self.minutes.pop(old)
+        a, b = self.folder(old), self.folder(new)
+
+        def move():
+            for step in (lambda: _move_folder(a, b)) if a != b else (lambda: None), lambda: self._rename_events(old, new):
+                try:
+                    step()
+                except OSError:
+                    pass  # nothing saved yet, or not writable: what is left stays under the old name
+        self.work.submit(move)
+
+    def _rename_events(self, old, new):
+        path = os.path.join(self.root, "events.csv")
+        with open(path, encoding="utf-8", errors="replace", newline="") as f:
+            lines = f.readlines()
+        out = lines[:1]
+        for line in lines[1:]:
+            c = next(csv.reader([line]), [])
+            out.append(_line([c[0], new, c[2]]) if len(c) == 3 and c[1] == old else line)
+        if out != lines:
+            _replace(path, "".join(out))
+
     def prune(self, days, now=None):
         """Deletes readings and events older than `days`. Only files this app named are touched."""
         if days <= 0:
@@ -142,16 +213,14 @@ class HistoryStore:
                 with os.scandir(self.root) as folders:
                     for d in [f for f in folders if f.is_dir(follow_symlinks=False)]:
                         for f in os.listdir(d.path):
-                            if re.fullmatch(r"\d{4}-\d\d-\d\d\.csv", f) and f[:10] < oldest[:10]:
+                            if DAY_FILE.fullmatch(f) and f[:10] < oldest[:10]:
                                 os.unlink(os.path.join(d.path, f))
                 path = os.path.join(self.root, "events.csv")
                 with open(path, encoding="utf-8") as f:
                     lines = f.readlines()
                 kept = lines[:1] + [x for x in lines[1:] if x[:20] >= oldest]
                 if len(kept) < len(lines):
-                    with open(path + ".new", "w", encoding="utf-8") as f:
-                        f.writelines(kept)
-                    os.replace(path + ".new", path)
+                    _replace(path, "".join(kept))
             except OSError:
                 pass  # nothing saved yet, or not readable: try again tomorrow
         self.work.submit(clean)

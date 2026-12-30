@@ -11,7 +11,7 @@ from gi.repository import Adw, Gdk, Gio, Gtk, Pango  # noqa: E402
 from .icon import rgb, rounded  # noqa: E402
 from .monitor import CONNECTING, DENIED, HISTORY, LIVE, NEEDS_SETUP, OFFLINE  # noqa: E402
 from .snmp import Credentials  # noqa: E402
-from .view import LEVELS, columns, duration, level, percent, points, rows  # noqa: E402
+from .view import LEVELS, card_columns, columns, duration, level, messages, percent, points, rows, trouble  # noqa: E402
 
 CSS = """
 .outpost { font-size: 0.85em; }
@@ -19,6 +19,7 @@ CSS = """
 .outpost .drives { font-size: 0.9em; }
 .outpost.card { padding: 10px; }
 .outpost .title { padding: 2px 4px; margin: -4px -4px 0 -4px; min-height: 0; font-weight: normal; }
+.outpost .small, .messages .small { padding: 2px; min-width: 16px; min-height: 16px; margin: -4px 0 0 0; }
 .outpost .more { padding: 2px 8px; min-height: 0; }
 """
 # Not the desktop's accent color: on Ubuntu that is orange, which here means "from 75%".
@@ -39,6 +40,13 @@ def box(*children, vertical=False, spacing=6, **properties):
     b = Gtk.Box(orientation=Gtk.Orientation.VERTICAL if vertical else Gtk.Orientation.HORIZONTAL, spacing=spacing, **properties)
     for c in children:
         b.append(c)
+    return b
+
+
+def icon_button(icon, text, clicked, *classes, size=12):
+    b = Gtk.Button(child=Gtk.Image(icon_name=icon, pixel_size=size), css_classes=["flat", *classes], tooltip_text=text, valign=Gtk.Align.CENTER)
+    b.update_property([Gtk.AccessibleProperty.LABEL], [text])
+    b.connect("clicked", clicked)
     return b
 
 
@@ -107,12 +115,26 @@ class Spark(Gtk.DrawingArea):
 
 # One widget for each kind of line in view.rows(). `show` takes what follows the kind and name.
 
-class WarningRow(Gtk.Label):
-    def __init__(self, text):
-        super().__init__(label=text, xalign=0, css_classes=["error", "heading"])
+class MessageRow(Gtk.Box):
+    """A message about a machine, with an x that hides it."""
+
+    def __init__(self, message):
+        super().__init__(spacing=4)
+        text, urgent, self.keys = message
+        self.append(label(text, *(["error", "heading"] if urgent else ["warning"]), wrap=True))
+        self.dismiss = lambda keys: None
+        self.append(icon_button("window-close-symbolic", f"Dismiss until it changes: {text}", lambda _: self.dismiss(self.keys), "small", size=10))
 
     def show(self):
         pass
+
+
+class NoteRow(Gtk.Label):
+    def __init__(self, _):
+        super().__init__(xalign=0, css_classes=["dim-label", "numeric"], ellipsize=Pango.EllipsizeMode.END)
+
+    def show(self, text):
+        self.set_text(text)
 
 
 class SparkRow(Spark):
@@ -218,7 +240,7 @@ class MoreRow(Gtk.Box):
         self.text.set_text(text)
 
 
-ROWS = {"line": LineRow, "lists": ListsRow, "more": MoreRow, "warning": WarningRow, "spark": SparkRow, "meter": MeterRow, "header": HeaderRow, "drives": DrivesRow, "footer": FooterRow}
+ROWS = {"line": LineRow, "lists": ListsRow, "more": MoreRow, "message": MessageRow, "note": NoteRow, "spark": SparkRow, "meter": MeterRow, "header": HeaderRow, "drives": DrivesRow, "footer": FooterRow}
 
 
 class LoginForm(Gtk.Box):
@@ -267,11 +289,22 @@ class Card(Gtk.Box):
         self.dot = Gtk.DrawingArea(content_width=8, content_height=8, valign=Gtk.Align.CENTER)
         self.dot.set_draw_func(self._draw_dot)
         self.uptime = label("", "dim-label", "numeric", x=1.0, hexpand=True)
-        self.arrow = Gtk.Image(pixel_size=12, css_classes=["dim-label"])
-        title = Gtk.Button(child=box(self.dot, label(host.config.name, "name", ellipsize=Pango.EllipsizeMode.END), self.uptime, self.arrow),
-                           css_classes=["flat", "title"], tooltip_text="Show programs, containers and history")
+        self.uptime.set_ellipsize(Pango.EllipsizeMode.END)
+        name = host.config.name
+        # Red for something wrong, orange for something to do. Pointing at one says what it is.
+        self.marks = {True: Gtk.Image(icon_name="dialog-warning-symbolic", pixel_size=13, css_classes=["error"]),
+                      False: Gtk.Image(icon_name="applications-engineering-symbolic", pixel_size=13, css_classes=["warning"])}
+        self.more = Gtk.Image(icon_name="view-more-horizontal-symbolic", pixel_size=14, css_classes=["dim-label"])
+        title = Gtk.Button(child=box(self.dot, label(name, "name", ellipsize=Pango.EllipsizeMode.END), *self.marks.values(), self.uptime, self.more),
+                           css_classes=["flat", "title"], hexpand=True)
+        title.update_property([Gtk.AccessibleProperty.LABEL], [f"{name}: details"])
         title.connect("clicked", self._clicked)
-        self.append(title)
+        self.arrow = icon_button("pan-down-symbolic", f"Show only the name of {name}. Hold Alt for all machines.", self._collapse, "small", "dim-label")
+        top = box(self.arrow, title, spacing=2)
+        if host.config.ssh:
+            self.terminal = icon_button("utilities-terminal-symbolic", f"Open a terminal on {name}", lambda _: app.open_terminal(host.config), "small", "dim-label", size=14)
+            top.append(self.terminal)
+        self.append(top)
         self.body, self.lines, self.layout = None, [], None
 
     def _draw_dot(self, _, c, w, h):
@@ -283,8 +316,19 @@ class Card(Gtk.Box):
     def expanded(self):
         return self.app.store.settings["panelClick"] == "expand" and self.host.config.name in self.app.expanded
 
+    @property
+    def collapsed(self):
+        return self.host.config.name in self.app.store.settings["panelCollapsed"]
+
+    def _collapse(self, _):
+        keyboard = self.get_display().get_default_seat().get_keyboard()
+        everything = bool(keyboard and keyboard.get_modifier_state() & Gdk.ModifierType.ALT_MASK)
+        self.app.collapse(self.host, not self.collapsed, everything)
+
     def _clicked(self, _):
-        if self.app.store.settings["panelClick"] == "expand":
+        if self.app.store.settings["panelClick"] == "expand" and self.collapsed:
+            self.app.collapse(self.host, False)
+        elif self.app.store.settings["panelClick"] == "expand":
             self.app.expanded ^= {self.host.config.name}
             self.refresh()
         else:
@@ -292,12 +336,23 @@ class Card(Gtk.Box):
 
     def refresh(self):
         """Shows the latest reading."""
-        h = self.host
-        self.arrow.set_from_icon_name("go-next-symbolic" if self.app.store.settings["panelClick"] != "expand" else "go-up-symbolic" if self.expanded else "go-down-symbolic")
+        h, settings, live, collapsed = self.host, self.app.store.settings, self.host.status == LIVE, self.collapsed
+        self.arrow.get_child().set_from_icon_name("pan-end-symbolic" if collapsed else "pan-down-symbolic")
+        if collapsed:
+            self.arrow.set_tooltip_text(f"Show {h.config.name}. Hold Alt for all machines.")
+        self.more.set_css_classes([] if self.expanded and not collapsed else ["dim-label"])
         self.dot.queue_draw()
-        self.uptime.set_text(f"up {duration(h.sample.uptime)}" if h.status == LIVE else "")
-        specs = rows(h, self.app.store.settings, self.expanded) if h.status == LIVE else []
-        layout = (h.status, h.message, [s[:2] for s in specs])
+        said = messages(h, settings) if live else []
+        for urgent, mark in self.marks.items():
+            texts = [m.text for m in said if m.urgent == urgent]
+            mark.set_visible(bool(texts))
+            mark.set_tooltip_text("\n".join(texts))
+            mark.update_property([Gtk.AccessibleProperty.LABEL], [("Warning: " if urgent else "To do: ") + ", ".join(texts)])
+        wrong = trouble(h, settings) if collapsed else ""
+        self.uptime.set_text(wrong if collapsed else f"up {duration(h.sample.uptime)}" if live else "")
+        self.uptime.set_css_classes(["error"] if wrong and h.status in (LIVE, DENIED) else ["dim-label", "numeric"])
+        specs = rows(h, settings, self.expanded) if live and not collapsed else []
+        layout = (collapsed, h.status, h.message, [s[:2] for s in specs])
         if layout != self.layout:
             self.layout = layout
             if self.body:
@@ -306,8 +361,11 @@ class Card(Gtk.Box):
             for w in self.lines:
                 if isinstance(w, MoreRow):
                     w.button.connect("clicked", lambda _: self.app.show_machine(h.config.name))
-            self.body = box(*(self.lines or self._problem()), vertical=True)
-            self.append(self.body)
+                elif isinstance(w, MessageRow):
+                    w.dismiss = lambda keys: self.app.dismiss(h, keys)
+            self.body = None if collapsed else box(*(self.lines or self._problem()), vertical=True)
+            if self.body:
+                self.append(self.body)
         for w, s in zip(self.lines, specs):
             w.show(*s[2:])
 
@@ -364,10 +422,11 @@ class Panel(Adw.ApplicationWindow):
         for s in stacks:
             self.columns.append(s)
         self.cards = {}
+        place = card_columns([h.config.name in store.settings["panelCollapsed"] for h in store.hosts], n)
         for i, h in enumerate(store.hosts):
             self.cards[h] = Card(h, self.app)
             self.cards[h].refresh()
-            stacks[i % n].append(self.cards[h])
+            stacks[place[i]].append(self.cards[h])
         self.fit()
 
     def refresh(self, host=None):
