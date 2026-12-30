@@ -5,6 +5,13 @@
 A macOS menu bar app that shows live stats for your other computers: CPU, memory,
 disks, network, temperature, NVIDIA GPUs, and disk I/O on a Synology NAS.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/panel-dark.png">
+  <img src="docs/panel.png" width="788" alt="The panel, with live graphs and meters for a desktop, a web server, a NAS and a laptop">
+</picture>
+
+An early version: so far it has been used on one Mac, with a handful of machines.
+
 Nothing is installed on the machines it watches:
 
 - **Linux and macOS** are read over one SSH connection per machine, with your existing keys.
@@ -37,10 +44,20 @@ The key must not need a passphrase prompt, and the host must already be in `know
 
 ## Menu bar
 
-Click **Options** in the panel to reorder machines and to choose which graphs and machines are shown, whether they are
-bars, line graphs of the last minute, or numbers, and how they are colored:
-not at all, by graph (CPU blue, memory green, GPU purple, disk activity orange, disk space teal),
-or by level (green, orange from 75%, red from 90%).
+| Bars | Lines | Numbers |
+| --- | --- | --- |
+| <img src="docs/menubar-bars.png" height="60" alt="Menu bar with bars"> | <img src="docs/menubar-lines.png" height="60" alt="Menu bar with line graphs"> | <img src="docs/menubar-numbers.png" height="60" alt="Menu bar with numbers"> |
+
+Each machine has its initial and its own graphs. Click **Options** in the panel to change them:
+
+<img src="docs/options.png" width="788" alt="Options, with a table of machines and a checkbox for each reading">
+
+- **Style:** bars, line graphs of the last minute, or numbers.
+- **Color:** none, by graph (CPU blue, memory green, GPU purple, disk activity orange, disk space teal),
+  or by level (green, orange from 75%, red from 90%).
+- **Machines:** choose what each machine shows, separately for the menu bar and the panel. Click a column
+  title to change it for every machine. The arrows change the order. A dash means the machine has no
+  such reading.
 
 ## Offline alerts
 
@@ -75,6 +92,8 @@ screen instead, and they stay until you click them.
 | `Sources/SNMP.swift` | SNMPv3 client |
 | `Sources/Synology.swift` | Turns Synology counters into rates |
 | `Sources/App.swift` | The panel |
+| `Sources/Demo.swift` | Made-up machines for the pictures |
+| `docs/make-screenshots.sh` | Remakes the pictures on this page |
 
 ## License
 

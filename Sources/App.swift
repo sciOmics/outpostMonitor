@@ -63,6 +63,8 @@ struct Sparkline: View {
 
 struct HostCard: View {
     @ObservedObject var host: HostMonitor
+    let options: MenuBarOptions
+    private func shows(_ i: PanelItem) -> Bool { options.shows(i, host.config.name) }
     private var dot: Color {
         switch host.status { case .live: .green; case .connecting: .yellow; case .offline, .needsSetup: .gray; case .denied: .red }
     }
@@ -143,22 +145,32 @@ struct HostCard: View {
 
     @ViewBuilder private func stats(_ s: Sample) -> some View {
         ForEach(s.warnings, id: \.self) { Text($0).foregroundStyle(.red).fontWeight(.medium) }
-        Sparkline(values: host.cpuHistory)
-        Meter(label: "CPU", value: s.cpu, detail: "\(s.cores) cores" + (s.temp.map { " · \(Int($0))°C" } ?? ""))
-        Meter(label: "Memory", value: s.memFraction, detail: "\(bytes(s.memTotal - s.memAvail)) / \(bytes(s.memTotal))")
-        ForEach(Array(s.gpus.enumerated()), id: \.offset) { _, g in
-            Meter(label: "GPU", value: g.util, detail: "\(Int(g.temp))°C", warns: false)
-            Meter(label: "GPU mem", value: g.memTotal > 0 ? g.memUsed / g.memTotal : 0, detail: "\(bytes(g.memUsed)) / \(bytes(g.memTotal))")
+        if shows(.cpu) {
+            Sparkline(values: host.cpuHistory)
+            Meter(label: "CPU", value: s.cpu, detail: "\(s.cores) cores" + (s.temp.map { " · \(Int($0))°C" } ?? ""))
         }
-        ForEach(s.disks) { d in
-            Meter(label: d.mount, value: d.fraction, detail: "\(bytes(d.avail)) free")
+        if shows(.memory) {
+            Meter(label: "Memory", value: s.memFraction, detail: "\(bytes(s.memTotal - s.memAvail)) / \(bytes(s.memTotal))")
         }
-        if !s.volumeIO.isEmpty || !s.driveIO.isEmpty { diskIO(s) }
-        HStack {
-            Text("↓ \(s.rx.map(bytes) ?? "–")/s   ↑ \(s.tx.map(bytes) ?? "–")/s")
-            Spacer()
-            Text("load \(s.load)")
-        }.monospacedDigit().foregroundStyle(.secondary)
+        if shows(.gpu) {
+            ForEach(Array(s.gpus.enumerated()), id: \.offset) { _, g in
+                Meter(label: "GPU", value: g.util, detail: "\(Int(g.temp))°C", warns: false)
+                Meter(label: "GPU mem", value: g.memTotal > 0 ? g.memUsed / g.memTotal : 0, detail: "\(bytes(g.memUsed)) / \(bytes(g.memTotal))")
+            }
+        }
+        if shows(.space) {
+            ForEach(s.disks) { d in
+                Meter(label: d.mount, value: d.fraction, detail: "\(bytes(d.avail)) free")
+            }
+        }
+        if shows(.disk), !s.volumeIO.isEmpty || !s.driveIO.isEmpty { diskIO(s) }
+        if shows(.network) {
+            HStack {
+                Text("↓ \(s.rx.map(bytes) ?? "–")/s   ↑ \(s.tx.map(bytes) ?? "–")/s")
+                Spacer()
+                Text("load \(s.load)")
+            }.monospacedDigit().foregroundStyle(.secondary)
+        }
     }
 }
 
@@ -172,7 +184,7 @@ struct Panel: View {
             HStack(alignment: .top, spacing: 8) {
                 ForEach(0..<columns, id: \.self) { c in
                     VStack(spacing: 8) {
-                        ForEach(Array(store.hosts.enumerated()).filter { $0.offset % columns == c }.map(\.element)) { HostCard(host: $0) }
+                        ForEach(Array(store.hosts.enumerated()).filter { $0.offset % columns == c }.map(\.element)) { HostCard(host: $0, options: store.options) }
                     }.frame(width: 380)
                 }
             }
@@ -200,6 +212,7 @@ final class Delegate: NSObject, NSApplicationDelegate {
             DispatchQueue.main.asyncAfter(deadline: .now() + 2) { Store.shared.alerts.sendTest() }
         }
         // `OutpostMonitor --snapshot <folder> [seconds]`: save the panel and icon as images, then quit.
+        // With `--demo` they show made-up machines, for the README.
         let a = CommandLine.arguments
         if let i = a.firstIndex(of: "--snapshot"), i + 1 < a.count {
             DispatchQueue.main.asyncAfter(deadline: .now() + (i + 2 < a.count ? Double(a[i + 2]) ?? 10 : 10)) { snapshot(to: a[i + 1]); NSApp.terminate(nil) }
@@ -208,23 +221,37 @@ final class Delegate: NSObject, NSApplicationDelegate {
 }
 
 @MainActor func snapshot(to dir: String) {
-    func save(_ v: some View, _ name: String) {
-        let r = ImageRenderer(content: v); r.scale = 2
-        guard let t = r.nsImage?.tiffRepresentation, let png = NSBitmapImageRep(data: t)?.representation(using: .png, properties: [:]) else { return }
-        try? png.write(to: URL(fileURLWithPath: dir).appendingPathComponent(name))
+    // Drawn in a window that is never shown, because ImageRenderer leaves out pickers and text fields.
+    func save(_ v: some View, _ name: String, dark: Bool = false, scale: Double = 2) {
+        let view = NSHostingView(rootView: v.environment(\.controlActiveState, .key)), size = view.fittingSize
+        let w = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: .borderless, backing: .buffered, defer: false)
+        w.isReleasedWhenClosed = false
+        w.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        w.contentView = view
+        view.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date() + 0.2)
+        guard let r = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(size.width * scale), pixelsHigh: Int(size.height * scale), bitsPerSample: 8,
+                                       samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else { return }
+        r.size = size
+        view.cacheDisplay(in: view.bounds, to: r)
+        try? r.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: dir).appendingPathComponent(name))
     }
     let s = Store.shared
     save(Panel(store: s).background(Color(nsColor: .windowBackgroundColor)), "panel.png")
+    save(Panel(store: s).background(Color(nsColor: .windowBackgroundColor)), "panel-dark.png", dark: true)
     save(VStack(spacing: 0) {
         Image(nsImage: menuBarIcon(s.hosts, s.options, dark: false)).foregroundStyle(.black).padding(6).background(.white)
         Image(nsImage: menuBarIcon(s.hosts, s.options, dark: true)).foregroundStyle(.white).padding(6).background(.black)
-    }.scaleEffect(2).frame(width: 520, height: 130), "icon.png")
+    }, "icon.png", scale: 4)
     let b = Banner()
     b.items = [.init(title: "Desktop and NAS are back online", body: ""), .init(title: "Desktop and NAS are offline", body: "No answer for over a minute.")]
     save(BannerView(banner: b).padding(20), "banner.png")
-    s.alerts.blocked = true
+    s.alerts.blocked = !CommandLine.arguments.contains("--demo")
     s.showOptions = true
-    save(Panel(store: s).background(Color(nsColor: .windowBackgroundColor)), "options.png")
+    for panel in [false, true] {
+        s.optionsForPanel = panel
+        save(OptionsView(store: s, alerts: s.alerts).frame(width: s.hosts.count > 3 ? 768 : 380).padding(10).background(Color(nsColor: .windowBackgroundColor)), panel ? "options-panel.png" : "options.png")
+    }
     for h in s.hosts {
         let x = h.sample
         print(h.config.name, h.status, "cpu", percent(x?.cpu), "avg of last 5", percent(h.cpuHistory.isEmpty ? nil : h.cpuHistory.suffix(5).reduce(0, +) / Double(min(5, h.cpuHistory.count))),

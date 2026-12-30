@@ -155,6 +155,9 @@ final class HostMonitor: ObservableObject, Identifiable {
         onChange()
     }
 
+    /// Shows made-up readings without connecting to anything.
+    func show(_ samples: [Sample]) { samples.forEach(accept) }
+
     // MARK: SNMP
 
     private var polls = 0
@@ -248,6 +251,8 @@ final class Store: ObservableObject {
     @Published var icon = NSImage()
     @Published var options = MenuBarOptions() { didSet { redrawIcon() } }
     @Published var showOptions = false
+    /// Whether the machine table in Options is about the panel or the menu bar.
+    @Published var optionsForPanel = false
     let alerts = Alerts()
     @Published var opensAtLogin = SMAppService.mainApp.status == .enabled
     private var activity: NSObjectProtocol?
@@ -279,6 +284,7 @@ final class Store: ObservableObject {
 
     func reload() {
         hosts.forEach { $0.stop() }
+        if Self.testing, CommandLine.arguments.contains("--demo") { hosts = Demo.machines(); redrawIcon(); return }
         do {
             let fm = FileManager.default
             if !fm.fileExists(atPath: Self.configURL.path), let seed = Bundle.main.url(forResource: "hosts.example", withExtension: "json") {
