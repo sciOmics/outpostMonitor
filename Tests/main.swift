@@ -72,6 +72,22 @@ check("upkeep in a few words", kept.upkeep?.notes == ["Restart needed", "5 secur
 check("services that can't be listed stay as they were", look("@begin\nuptime 208 1\nupkeep\n@end").upkeep == Upkeep(failed: kept.upkeep?.failed))
 check("old container use is not shown", look("@begin\nuptime 240 1\n@end").containers.first?.cpu == nil)
 check("drives in a few words", driveSummary([Drive(name: "1", temp: 34), Drive(name: "2", trouble: "FAILING", temp: 41)]) == "1 of 2 drives healthy" && driveSummary([]) == nil)
+check("versions", ["v26.12.1", "26.1.10"].map { Release.numbers($0) } == [[26, 12, 1], [26, 1, 10]] && ["26.12", "26.12.1-beta", "26.+1.1", "26..1", ""].allSatisfy { Release.numbers($0) == nil })
+check("newer versions", ["26.10.1", "27.1.1", "26.9.10", "26.9.9", "nonsense"].map { Release.newer($0, than: "26.9.10") } == [true, true, false, false, false])
+check("GitHub's answers", Release.read(200, Data(#"{"tag_name": "v26.12.1"}"#.utf8)) == .version("26.12.1") && Release.read(404, Data()) == .none
+    && [(200, "[]"), (200, "<html>"), (200, #"{"tag_name": "latest"}"#), (403, ""), (500, "")].allSatisfy { if case .failed = Release.read($0.0, Data($0.1.utf8)) { true } else { false } })
+check("asked once a day", [0, 113_600, 113_601, 200_030, 300_000].map { Release.due(200_000, last: $0) } == [true, true, false, false, true])
+do {
+    let id = "test.outpost.releases", d = UserDefaults(suiteName: id)!; d.removePersistentDomain(forName: id)
+    defer { d.removePersistentDomain(forName: id) }
+    let none = URL(string: "http://127.0.0.1:9/")!, c = ReleaseChecker("26.12.1", url: none, defaults: d)
+    c.begin(); check("not asked unless turned on", !c.daily && !c.checking && c.status == "")
+    c.got(.version("26.12.2")); check("a newer version", c.news == "26.12.2" && c.status == "Version 26.12.2 is available.")
+    c.skip(); check("dismissed", c.news == nil && c.available == "26.12.2" && ReleaseChecker("26.12.1", url: none, defaults: d).news == nil)
+    c.got(.version("27.1.1")); check("dismissed only until the next one", c.news == "27.1.1" && ReleaseChecker("26.12.1", url: none, defaults: d).news == "27.1.1" && ReleaseChecker("27.1.1", url: none, defaults: d).news == nil)
+    c.got(.failed("No network")); check("a failure keeps what was found", c.status == "No network" && c.news == "27.1.1")
+    c.got(.none); check("no version published", c.news == nil && c.status.hasPrefix("No version"))
+}
 check("coolest and hottest drive", driveTemps([Drive(name: "1", temp: 34.6), Drive(name: "2", temp: 41), Drive(name: "3")]) == [34, 41] && driveTemps([Drive(name: "1", temp: 34), Drive(name: "2", temp: 34)]) == [34] && driveTemps([]) == [])
 do {
     var s = Sample(); s.temp = 60; s.gpus = [GPU(util: 0, memUsed: 0, memTotal: 0, temp: 75)]

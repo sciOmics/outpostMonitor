@@ -240,6 +240,7 @@ struct SettingsView: View {
                     Toggle("Send alerts", isOn: $alerts.enabled).fixedSize()
                     Button("Test") { alerts.sendTest() }.disabled(!alerts.enabled)
                 }
+                ReleaseSettings(releases: store.releases)
                 if alerts.enabled && alerts.blocked {
                     Text("Notifications are off for this app, so alerts stay in the corner of the screen until clicked. To change that: System Settings > Notifications.")
                         .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -248,5 +249,21 @@ struct SettingsView: View {
         }
         .toggleStyle(.checkbox).controlSize(.small).font(.system(size: 11))
         .padding(16).frame(width: 590)
+    }
+}
+
+struct ReleaseSettings: View {
+    @ObservedObject var releases: ReleaseChecker
+    var body: some View {
+        HStack {
+            Toggle("Check for new versions once a day", isOn: $releases.daily).fixedSize()
+            Button("Check now") { releases.check() }.disabled(releases.checking)
+        }
+        HStack(spacing: 5) {
+            Text("This is version \(releases.current). \(releases.status)").foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if releases.available != nil { Link("What’s new", destination: Release.page) }
+        }
+        Text("Asks GitHub for the newest version number. Nothing is downloaded or installed, and nothing about your machines is sent.")
+            .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
     }
 }

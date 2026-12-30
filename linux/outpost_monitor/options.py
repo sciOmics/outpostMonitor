@@ -80,9 +80,26 @@ class Options(Adw.Window):
         test.connect("clicked", lambda _: app.alerts.send_test())
         self.notify_row.add_suffix(test)
         general.add(self.notify_row)
+        self.release = Adw.SwitchRow(title="Check for new versions once a day", active=self.settings["checkForUpdates"])
+        self.release.connect("notify::active", lambda r, _: self._changed(lambda: self.settings.set("checkForUpdates", r.get_active())) or app.releases.tick())
+        self.whats_new = Gtk.Button(label="What’s new", valign=Gtk.Align.CENTER, tooltip_text="Opens GitHub in your browser")
+        self.whats_new.connect("clicked", lambda _: app.open_release(self))
+        self.check = Gtk.Button(label="Check now", valign=Gtk.Align.CENTER)
+        self.check.connect("clicked", lambda _: app.releases.check())
+        self.release.add_suffix(self.whats_new)
+        self.release.add_suffix(self.check)
+        self.show_release()
+        general.add(self.release)
         if not app.notifier.allowed():
             general.set_description("Notifications are off for this app, so alerts open in a window of their own. To change that: Settings > Notifications.")
         page.add(general)
+
+    def show_release(self):
+        r = self.app.releases
+        self.release.set_subtitle(f"This is version {r.current}. {r.status}".strip() + "\nAsks GitHub for the newest version number. Nothing is downloaded or "
+                                  "installed, and nothing about your machines is sent.")
+        self.whats_new.set_visible(bool(r.available))
+        self.check.set_sensitive(not r.checking)
 
     def _choice(self, title, key, names, then=lambda: None):
         row = Adw.ComboRow(title=title, model=Gtk.StringList.new(list(names.values())))

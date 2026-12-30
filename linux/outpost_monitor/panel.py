@@ -415,12 +415,22 @@ class Panel(Adw.ApplicationWindow):
         self.columns = box(spacing=8)
         add = Gtk.Button(label="Add machine…", halign=Gtk.Align.CENTER, action_name="app.add")
         self.empty = box(label("No machines yet", "dim-label", x=0.5), add, vertical=True, spacing=8, margin_top=24, margin_bottom=24, width_request=300)
-        self.content = box(self.no_tray, self.error, self.empty, self.columns, vertical=True, spacing=8, margin_top=4, margin_bottom=10, margin_start=10, margin_end=10)
+        self.release_text = label("")
+        more = Gtk.Button(label="What’s new", css_classes=["flat"], tooltip_text="Opens GitHub in your browser")
+        more.connect("clicked", lambda _: app.open_release(self))
+        self.release = box(self.release_text, more, icon_button("window-close-symbolic", "Hide until the next version", lambda _: app.skip_release()), spacing=4, visible=False)
+        self.content = box(self.no_tray, self.error, self.release, self.empty, self.columns, vertical=True, spacing=8, margin_top=4, margin_bottom=10, margin_start=10, margin_end=10)
         self.scroller = Gtk.ScrolledWindow(child=self.content, hscrollbar_policy=Gtk.PolicyType.NEVER, propagate_natural_height=True)
         view = Adw.ToolbarView(content=self.scroller)
         view.add_top_bar(header)
         self.set_content(view)
+        self.show_release()
         self.rebuild()
+
+    def show_release(self):
+        news = self.app.releases.news
+        self.release_text.set_text(f"Version {news} is out")
+        self.release.set_visible(bool(news))
 
     def rebuild(self):
         """After the machine list or its order changed."""

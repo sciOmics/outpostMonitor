@@ -38,7 +38,7 @@ fi
 mkdir -p "$APP/outpost_monitor" "$APP/Resources" "$(dirname "$DESKTOP")" "$(dirname "$ICON")" "$(dirname "$BIN")"
 cp linux/outpost-monitor "$APP/"
 cp linux/outpost_monitor/*.py "$APP/outpost_monitor/"
-cp Resources/collector.sh Resources/MenuBarIcon.svg "$APP/Resources/"
+cp Resources/collector.sh Resources/MenuBarIcon.svg Resources/VERSION "$APP/Resources/"
 cp design/icon.svg "$ICON"
 ln -sf "$APP/outpost-monitor" "$BIN"
 cat > "$DESKTOP" <<END
