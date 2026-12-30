@@ -116,6 +116,7 @@ struct HostCard: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain).help("Show programs, containers and history")
+                if host.config.ssh != nil, !isCollapsed { TerminalButton(config: host.config).buttonStyle(.plain).foregroundStyle(.secondary) }
             }
             if !isCollapsed {
                 switch host.status {
@@ -273,6 +274,13 @@ struct Cards: View {
     }
 }
 
+struct TerminalButton: View {
+    let config: HostConfig
+    var body: some View {
+        Button { Windows.shared.terminal(config) } label: { Image(systemName: "terminal").font(.system(size: 11)) }
+            .help("Open a terminal on \(config.name)").accessibilityLabel("Open a terminal on \(config.name)")
+    }
+}
 struct SettingsButton: View {
     var body: some View { Button { Windows.shared.settings() } label: { Image(systemName: "gearshape") }.help("Settings").accessibilityLabel("Settings") }
 }

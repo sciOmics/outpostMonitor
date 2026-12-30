@@ -63,6 +63,10 @@ or GPU memory, its Docker or Podman containers, its history, and what happened.
 | --- | --- |
 | <img src="docs/machine-programs.png" width="400" alt="A machine's window, with programs sorted by CPU"> | <img src="docs/machine-history.png" width="400" alt="A machine's window, with graphs of the last 24 hours"> |
 
+The terminal button opens a terminal connected to that machine, with the same SSH details. Outpost itself
+still only reads: what you type there goes straight to the machine. It uses the app your Mac opens
+`.command` files with, which is Terminal unless you changed it.
+
 The arrow to the left of a machine collapses it to just its name, which still tells you if something is
 wrong. Hold Option to collapse or expand all of them.
 

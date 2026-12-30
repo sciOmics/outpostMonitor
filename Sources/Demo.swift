@@ -30,7 +30,7 @@ enum Demo {
         }
         func disk(_ m: String, _ total: Double, _ f: Double) -> Disk { Disk(mount: m, total: total, used: total * f, avail: total * (1 - f)) }
         func machine(_ name: String, _ make: (Int) -> Sample) -> HostMonitor {
-            let h = HostMonitor(HostConfig(name: name, ssh: nil, snmp: nil))
+            let h = HostMonitor(HostConfig(name: name, ssh: name == "NAS" ? nil : ["demo"]))
             h.show((0..<HostMonitor.historyLength).map(make))
             return h
         }

@@ -90,6 +90,8 @@ struct MachineDetail: View {
             HStack(spacing: 6) {
                 Circle().fill(host.color).frame(width: 8, height: 8)
                 Text(summary).foregroundStyle(.secondary).monospacedDigit()
+                Spacer()
+                if host.config.ssh != nil { Button("Open terminal") { Windows.shared.terminal(host.config) } }
             }
             ForEach(host.sample?.warnings ?? [], id: \.self) { Text($0).foregroundStyle(.red).fontWeight(.medium) }
             Picker("Show", selection: Binding(get: { tab }, set: { model.tab = $0 })) { ForEach(tabs) { Text($0.rawValue).tag($0) } }

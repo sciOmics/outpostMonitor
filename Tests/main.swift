@@ -58,6 +58,19 @@ check("containers are kept between lists", linux.containers.map(\.name) == ["web
 check("no containers left", look("@begin\nuptime 104 1\ncontainers\n@end").containers.isEmpty)
 check("software RAID", linux.warnings == ["md1: DEGRADED"], linux.warnings)
 
+// The terminal script, run with a tool that prints its arguments.
+do {
+    let odd = ["-p", "2222", "me@box", "it's $HOME `x`; \"q\""], file = try TerminalSession.write("My/box", odd)
+    let mode = try FileManager.default.attributesOfItem(atPath: file.path)[.posixPermissions] as? Int
+    check("terminal script is private and named after the machine", file.lastPathComponent == "My-box.command" && mode == 0o700)
+    try Data(TerminalSession.script(odd, tool: "/usr/bin/printf").replacingOccurrences(of: "clear\n", with: "").replacingOccurrences(of: "'/usr/bin/printf'", with: "/usr/bin/printf '%s|'").utf8).write(to: file)
+    let p = Process(), o = Pipe(); p.executableURL = URL(fileURLWithPath: "/bin/sh"); p.arguments = [file.path]; p.standardOutput = o; try p.run()
+    let out = String(decoding: o.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+    check("arguments arrive unchanged", out == odd.joined(separator: "|") + "|", out)
+    check("and the script and its folder are gone", !FileManager.default.fileExists(atPath: file.deletingLastPathComponent().path))
+    check("only the given key is offered", TerminalSession.script(["-i", "/k", "h"]).contains("'-o' 'IdentitiesOnly=yes' '-i' '/k' 'h'"))
+} catch { check("terminal", false, error) }
+
 // Cards in columns.
 check("cards go left to right", cardColumns(collapsed: [false, false, false, false, false], count: 2) == [0, 1, 0, 1, 0])
 check("collapsed cards make room", cardColumns(collapsed: [false, true, false, true], count: 2) == [0, 1, 1, 0])

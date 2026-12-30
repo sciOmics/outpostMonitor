@@ -58,6 +58,11 @@ import SwiftUI
     }
 
     func settings() { show("settings", title: "Outpost Monitor Settings") { SettingsView(store: .shared, alerts: Store.shared.alerts) } }
+    /// Opens the app that is set for .command files, Terminal unless the user chose another.
+    func terminal(_ c: HostConfig) {
+        guard let ssh = c.ssh, !ssh.isEmpty else { return }
+        do { if !NSWorkspace.shared.open(try TerminalSession.write(c.name, ssh)) { throw CocoaError(.executableNotLoadable) } } catch { NSAlert(error: error).runModal() }
+    }
     func add() { show("add", title: "Add Machine") { AddMachineView(store: .shared) { Windows.shared.close("add") } } }
     func machine(_ name: String) { show("machine \(name)", title: name, size: NSSize(width: 640, height: 560)) { MachineView(store: .shared, name: name) } }
 }
