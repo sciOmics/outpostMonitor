@@ -58,6 +58,11 @@ check("containers are kept between lists", linux.containers.map(\.name) == ["web
 check("no containers left", look("@begin\nuptime 104 1\ncontainers\n@end").containers.isEmpty)
 check("software RAID", linux.warnings == ["md1: DEGRADED"], linux.warnings)
 
+// Cards in columns.
+check("cards go left to right", cardColumns(collapsed: [false, false, false, false, false], count: 2) == [0, 1, 0, 1, 0])
+check("collapsed cards make room", cardColumns(collapsed: [false, true, false, true], count: 2) == [0, 1, 1, 0])
+check("one column", cardColumns(collapsed: [true, false], count: 1) == [0, 0])
+
 // Adding machines.
 do {
     var n = NewMachine(); n.name = " Box "; n.address = "box.example.com"

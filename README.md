@@ -63,6 +63,9 @@ or GPU memory, its Docker or Podman containers, its history, and what happened.
 | --- | --- |
 | <img src="docs/machine-programs.png" width="400" alt="A machine's window, with programs sorted by CPU"> | <img src="docs/machine-history.png" width="400" alt="A machine's window, with graphs of the last 24 hours"> |
 
+The arrow to the left of a machine collapses it to just its name, which still tells you if something is
+wrong. Hold Option to collapse or expand all of them.
+
 In Settings you can have a click expand the machine's card instead, and arrange the panel in one, two
 or three columns.
 

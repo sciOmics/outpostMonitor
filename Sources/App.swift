@@ -68,35 +68,65 @@ struct HostCard: View {
     @ObservedObject var host: HostMonitor
     let options: MenuBarOptions
     @Binding var expanded: Set<String>
+    @Binding var collapsed: Set<String>
+    /// Every machine, for collapsing them all at once.
+    let names: [String]
+    private var isCollapsed: Bool { collapsed.contains(host.config.name) }
+    private func toggleCollapsed() {
+        let n = host.config.name, all = NSEvent.modifierFlags.contains(.option)
+        if isCollapsed { if all { collapsed = [] } else { collapsed.remove(n) } } else if all { collapsed.formUnion(names) } else { collapsed.insert(n) }
+    }
+    /// What a collapsed machine still says when something is wrong.
+    private var trouble: String? {
+        switch host.status {
+        case .live: host.sample.flatMap { $0.warnings.first }
+        case .connecting: nil
+        case .offline: "Offline"
+        case .denied: "Can't connect"
+        case .needsSetup: "Needs its login"
+        }
+    }
     private var isOpen: Bool { options.click == .expand && expanded.contains(host.config.name) }
     private func click() {
         let n = host.config.name
-        if options.click == .window { Windows.shared.machine(n) } else if isOpen { expanded.remove(n) } else { expanded.insert(n) }
+        if options.click == .window { Windows.shared.machine(n) } else if isCollapsed { collapsed.remove(n) } else if isOpen { expanded.remove(n) } else { expanded.insert(n) }
     }
     private func shows(_ i: PanelItem) -> Bool { options.shows(i, host.config.name) }
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Button(action: click) {
-                HStack(spacing: 6) {
-                    Circle().fill(host.color).frame(width: 7, height: 7)
-                    Text(host.config.name).font(.headline)
-                    Spacer()
-                    if host.status == .live, let s = host.sample {
-                        Text("up \(duration(s.uptime))").foregroundStyle(.secondary)
-                    }
-                    Image(systemName: options.click == .window ? "chevron.right" : isOpen ? "chevron.up" : "chevron.down").foregroundStyle(.tertiary).font(.system(size: 9, weight: .semibold))
+            HStack(spacing: 6) {
+                Button(action: toggleCollapsed) {
+                    Image(systemName: "chevron.right").rotationEffect(.degrees(isCollapsed ? 0 : 90)).font(.system(size: 9, weight: .semibold)).foregroundStyle(.secondary)
+                        .frame(width: 12, height: 16).contentShape(Rectangle())
                 }
-                .contentShape(Rectangle())
+                .buttonStyle(.plain).help("\(isCollapsed ? "Show" : "Show only the name of") \(host.config.name). Hold Option for all machines.")
+                .accessibilityLabel("\(isCollapsed ? "Expand" : "Collapse") \(host.config.name)")
+                Button(action: click) {
+                    HStack(spacing: 6) {
+                        Circle().fill(host.color).frame(width: 7, height: 7)
+                        Text(host.config.name).font(.headline)
+                        Spacer()
+                        if isCollapsed {
+                            if let trouble { Text(trouble).foregroundStyle(host.color == .gray ? AnyShapeStyle(.secondary) : AnyShapeStyle(.red)).lineLimit(1) }
+                        } else if host.status == .live, let s = host.sample {
+                            Text("up \(duration(s.uptime))").foregroundStyle(.secondary)
+                        }
+                        Image(systemName: options.click == .window ? "chevron.right" : isOpen ? "chevron.up" : "chevron.down").foregroundStyle(.tertiary).font(.system(size: 9, weight: .semibold))
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).help("Show programs, containers and history")
             }
-            .buttonStyle(.plain).help("Show programs, containers and history")
-            switch host.status {
-            case .live: if let s = host.sample { stats(s); if isOpen { details(s) } }
-            case .connecting: Text("Connecting…").foregroundStyle(.secondary)
-            case .offline(let m): problem("Offline, retrying", m)
-            case .denied(let m):
-                problem(m, nil)
-                if host.config.snmp != nil { setupForm }
-            case .needsSetup: setupForm
+            if !isCollapsed {
+                switch host.status {
+                case .live: if let s = host.sample { stats(s); if isOpen { details(s) } }
+                case .connecting: Text("Connecting…").foregroundStyle(.secondary)
+                case .offline(let m): problem("Offline, retrying", m)
+                case .denied(let m):
+                    problem(m, nil)
+                    if host.config.snmp != nil { setupForm }
+                case .needsSetup: setupForm
+                }
             }
         }
         .font(.system(size: 11))
@@ -232,10 +262,11 @@ struct Cards: View {
     /// Of one column; nil fills the space there is.
     var width: CGFloat?
     var body: some View {
+        let place = cardColumns(collapsed: store.hosts.map { store.options.collapsed.contains($0.config.name) }, count: columns)
         HStack(alignment: .top, spacing: 8) {
             ForEach(0..<columns, id: \.self) { c in
                 VStack(spacing: 8) {
-                    ForEach(Array(store.hosts.enumerated()).filter { $0.offset % columns == c }.map(\.element)) { HostCard(host: $0, options: store.options, expanded: $store.expanded) }
+                    ForEach(Array(store.hosts.enumerated()).filter { place[$0.offset] == c }.map(\.element)) { HostCard(host: $0, options: store.options, expanded: $store.expanded, collapsed: $store.options.collapsed, names: store.hosts.map(\.config.name)) }
                 }.frame(width: width).frame(maxWidth: .infinity)
             }
         }

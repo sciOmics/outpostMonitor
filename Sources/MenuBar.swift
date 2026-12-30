@@ -66,6 +66,8 @@ struct MenuBarOptions {
     var color: BarColor { didSet { UserDefaults.standard.set(color.rawValue, forKey: "menuBarColor") } }
     var style: BarStyle { didSet { UserDefaults.standard.set(style.rawValue, forKey: "menuBarStyle") } }
     var click: ClickAction { didSet { UserDefaults.standard.set(click.rawValue, forKey: "panelClick") } }
+    /// Machines of which the panel shows only the name.
+    var collapsed: Set<String> { didSet { UserDefaults.standard.set(collapsed.sorted(), forKey: "panelCollapsed") } }
     /// Columns of machines in the panel; 0 is automatic.
     var columns: Int { didSet { UserDefaults.standard.set(columns, forKey: "panelColumns") } }
     var place: NamePlace { didSet { UserDefaults.standard.set(place.rawValue, forKey: "menuBarNamePlace") } }
@@ -87,6 +89,7 @@ struct MenuBarOptions {
         style = d.string(forKey: "menuBarStyle").flatMap(BarStyle.init) ?? .bars
         usualGraphs = d.stringArray(forKey: "menuBarGraphs").map { Set($0.compactMap(Graph.init)) } ?? [.cpu, .memory, .disk]
         click = d.string(forKey: "panelClick").flatMap(ClickAction.init) ?? .window
+        collapsed = Set(d.stringArray(forKey: "panelCollapsed") ?? [])
         columns = min(3, max(0, d.integer(forKey: "panelColumns")))
         place = d.string(forKey: "menuBarNamePlace").flatMap(NamePlace.init) ?? .beside
         labels = d.dictionary(forKey: "menuBarLabels") as? [String: String] ?? [:]

@@ -39,6 +39,17 @@ struct Sample {
     var memFraction: Double { memTotal > 0 ? (memTotal - memAvail) / memTotal : 0 }
 }
 
+/// The column for each card: the emptiest one, the leftmost if several are. Only collapsed cards count
+/// as small, so that cards do not change columns when their contents do.
+func cardColumns(collapsed: [Bool], count: Int) -> [Int] {
+    var filled = Array(repeating: 0, count: max(1, count))
+    return collapsed.map { c in
+        let i = filled.indices.min { filled[$0] < filled[$1] }!
+        filled[i] += c ? 1 : 7
+        return i
+    }
+}
+
 enum MachineList {
     /// The machine list file with its entries in the order of `names`. Entries that are not
     /// named keep their order at the end, and settings this version does not know are kept.
