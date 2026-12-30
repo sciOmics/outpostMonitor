@@ -12,7 +12,7 @@ import time
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
-from outpost_monitor import alerts, history, model, monitor, newmachine, problems, snmp, store, synology, view  # noqa: E402
+from outpost_monitor import alerts, history, model, monitor, newmachine, problems, releases, snmp, store, synology, view  # noqa: E402
 
 
 class FakeLoop:
@@ -960,6 +960,91 @@ class View(unittest.TestCase):
         self.host.sample.temp = 99
         self.assertNotEqual(fills("graph"), before, "a hot machine's name changes color")
         self.assertNotIn("#000", icon.svg([], self.settings).decode())
+
+
+class Releases(unittest.TestCase):
+    def setUp(self):
+        self.folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.folder)
+        self.settings = store.Settings(os.path.join(self.folder, "settings.json"))
+        self.loop, self.asked, self.answer = FakeLoop(), [], ("26.12.2", "")
+        self.checker = self.make()
+
+    def make(self, version="26.12.1"):
+        return releases.ReleaseChecker(self.settings, self.loop, lambda: None, version, lambda: self.asked.append(1) or self.answer)
+
+    def check(self, c):
+        c.check()
+        self.assertEqual(c.status, "Checking…")
+        c.check()  # not twice at once
+        self.loop.until(lambda: not c.checking)
+
+    def test_versions(self):
+        self.assertEqual([releases.numbers(t) for t in ("v26.12.1", "26.1.10", "26.12", "26.12.1-beta", "26.+1.1", "26..1", "", None)],
+                         [(26, 12, 1), (26, 1, 10)] + [None] * 6)
+        self.assertEqual([releases.newer(a, "26.9.10") for a in ("26.10.1", "27.1.1", "26.9.10", "26.9.9", "nonsense")], [True, True, False, False, False])
+        self.assertIsNotNone(releases.numbers(releases.current()), "Resources/VERSION")
+
+    def test_due(self):
+        self.assertEqual([releases.due(200_000, t) for t in (0, 200_000 - 86400, 200_000 - 86399, 200_030, 300_000)], [True, True, False, False, True])
+
+    def test_answers(self):
+        self.assertEqual(releases.read(200, b'{"tag_name": "v26.12.1"}'), ("26.12.1", ""))
+        self.assertEqual(releases.read(404, b""), ("", ""))
+        for status, body in (200, b"[]"), (200, b"<html>"), (200, b'{"tag_name": "latest"}'), (403, b""), (500, b""):
+            self.assertTrue(releases.read(status, body)[1], (status, body))
+
+    def test_off_unless_asked(self):
+        self.checker.tick()
+        self.assertEqual((self.asked, self.checker.checking), ([], False))
+        self.settings.set("checkForUpdates", True)
+        self.checker.tick()
+        self.loop.until(lambda: not self.checker.checking)
+        self.checker.tick()
+        self.assertEqual(self.asked, [1], "once a day")
+
+    def test_news(self):
+        self.check(self.checker)
+        self.assertEqual((self.checker.news, self.checker.status), ("26.12.2", "Version 26.12.2 is available."))
+        self.checker.skip()
+        self.assertEqual((self.checker.news, self.make().news, self.checker.available), ("", "", "26.12.2"))
+        self.answer = "27.1.1", ""
+        self.check(self.checker)
+        self.assertEqual(self.checker.news, "27.1.1", "dismissed only until the next one")
+        self.settings = store.Settings(self.settings.path)
+        self.assertEqual((self.make().news, self.make("27.1.1").news), ("27.1.1", ""), "remembered, and gone after updating")
+
+    def test_failure(self):
+        self.answer = "", "Could not reach GitHub: no network"
+        self.check(self.checker)
+        self.assertEqual((self.checker.status, self.settings["updateCheckedAt"]), (self.answer[1], 0), "tried again sooner")
+        self.answer = "", ""
+        self.check(self.checker)
+        self.assertEqual(self.checker.status, releases.NONE)
+
+    def test_request(self):
+        """What is sent, to a server on this computer."""
+        import http.server
+        import threading
+        seen = []
+
+        class Server(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                seen.append({k.lower(): v for k, v in self.headers.items()})
+                self.send_response(200 if self.path == "/ok" else 404)
+                self.end_headers()
+                self.wfile.write(b'{"tag_name": "26.12.3"}')
+
+            def log_message(self, *_):
+                pass
+        with http.server.HTTPServer(("127.0.0.1", 0), Server) as s:
+            threading.Thread(target=s.serve_forever, daemon=True).start()
+            at = f"http://127.0.0.1:{s.server_port}"
+            self.assertEqual([releases.ask(at + p) for p in ("/ok", "/none")], [("26.12.3", ""), ("", "")])
+            s.shutdown()
+        self.assertEqual(set(seen[0]), {"host", "connection", "accept-encoding", "user-agent", "accept-language", "accept"})
+        self.assertEqual(seen[0]["user-agent"], "OutpostMonitor")
+        self.assertIn("Could not reach GitHub", releases.ask(at + "/ok")[1])
 
 
 if __name__ == "__main__":

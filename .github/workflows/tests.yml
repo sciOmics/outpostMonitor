@@ -1,7 +1,9 @@
 name: Tests
 on:
   push:
-    branches: [main]
+    branches: [main, develop]
+    # Macs on GitHub can be scarce, so changes to texts and pictures do not wait for one.
+    paths-ignore: ['**.md', 'docs/**']
   pull_request:
   workflow_dispatch:
 permissions:
@@ -15,7 +17,7 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - run: xcrun swiftc --version
       - run: ./build.sh
       - run: Tests/run.sh
@@ -26,6 +28,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - run: shellcheck -s sh -S warning Resources/collector.sh && shellcheck Tests/collector.sh
       - run: Tests/collector.sh

@@ -283,6 +283,7 @@ final class Store: ObservableObject {
         NSWorkspace.shared.open(h.root)
     }
     let alerts = Alerts()
+    let releases = ReleaseChecker(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "")
     @Published var opensAtLogin = Store.loginItemIsOn()
     private var activity: NSObjectProtocol?
 
@@ -309,6 +310,7 @@ final class Store: ObservableObject {
             alerts.show = { [weak self] name, p in if let h = self?.hosts.first(where: { $0.config.name == name }), h.problems != p { h.problems = p } }
             alerts.log = { [weak self] in if let self, self.keepDays > 0 { self.history?.log($0, $1) } }
             history?.prune(days: keepDays)
+            releases.begin()
             pruner = .scheduledTimer(withTimeInterval: 86400, repeats: true) { [weak self] _ in if let self { self.history?.prune(days: self.keepDays) } }
         }
         // Machines still waiting for their login details are not offline.

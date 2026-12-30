@@ -341,6 +341,21 @@ struct NoMachines: View {
     var body: some View { VStack(spacing: 8) { Text("No machines yet").foregroundStyle(.secondary); Button("Add machine…") { Windows.shared.add() } }.padding(24).frame(width: 300) }
 }
 
+/// Says that there is a newer version, until it is dismissed.
+struct ReleaseNote: View {
+    @ObservedObject var releases: ReleaseChecker
+    var body: some View {
+        if let v = releases.news {
+            HStack(spacing: 5) {
+                Text("Version \(v) is out").lineLimit(1)
+                Link("What’s new", destination: Release.page).help("Opens GitHub in your browser")
+                Button { releases.skip() } label: { Image(systemName: "xmark").font(.system(size: 8, weight: .semibold)).foregroundStyle(.secondary).frame(width: 14, height: 14).contentShape(Rectangle()) }
+                    .buttonStyle(.plain).help("Hide until the next version").accessibilityLabel("Hide until the next version")
+            }.fixedSize()
+        }
+    }
+}
+
 /// What a click on the menu bar icon shows.
 struct Panel: View {
     @ObservedObject var store: Store
@@ -357,6 +372,7 @@ struct Panel: View {
             ScrollView { Cards(store: store, columns: columns, width: Self.column) }
                 .scrollBounceBehavior(.basedOnSize).frame(maxHeight: tallest).fixedSize(horizontal: true, vertical: true)
             HStack {
+                ReleaseNote(releases: store.releases)
                 Spacer()
                 Button { dismiss(); Windows.shared.panel() } label: { Image(systemName: "pin") }.help("Keep open as a window").accessibilityLabel("Keep open as a window")
                 SettingsButton()
@@ -381,6 +397,7 @@ struct PinnedPanel: View {
                     ScrollView { Cards(store: store, columns: Self.columns(g.size.width + 20, store.hosts.count)) }.scrollBounceBehavior(.basedOnSize)
                 }
             }
+            ReleaseNote(releases: store.releases).font(.system(size: 11)).frame(maxWidth: .infinity, alignment: .leading)
             HStack {
                 Toggle("Stay in front of other windows", isOn: $store.pinInFront)
                 Spacer()
