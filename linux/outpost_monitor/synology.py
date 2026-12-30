@@ -129,6 +129,7 @@ class SynologyReader:
         self.volumes, self.arrays = [], []
         for i, name in sorted(names.items()):
             state = int(status.get(i, 1))
-            self.arrays.append(DiskArray(name, None if state == 1 else RAID_STATES.get(state, f"status {state}")))
+            # 2 to 10 are routine work, such as a parity check.
+            self.arrays.append(DiskArray(name, None if state == 1 else RAID_STATES.get(state, f"status {state}"), not 1 <= state <= 10))
             if name.startswith("Volume") and total.get(i, 0) > 0 and i in free:
                 self.volumes.append(Disk(name, total[i], total[i] - free[i], free[i]))

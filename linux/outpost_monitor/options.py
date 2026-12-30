@@ -2,14 +2,17 @@
 """The Settings window. Mirrors Settings.swift."""
 from gi.repository import Adw, Gdk, Gtk, Pango
 
-from .view import COLORS, GRAPHS, LEVELS, PARTS, STYLES, available, color
+from .panel import box, switch
+from .problems import LIMITS
+from .store import LONGEST_LABEL
+from .view import CLICKS, COLORS, GRAPHS, LEVELS, PARTS, PLACES, STYLES, available, color
 
 
 class Options(Adw.Window):
     """A window of its own, because the panel is narrow when there are only a few machines."""
 
     def __init__(self, app, parent):
-        super().__init__(title="Outpost Monitor Settings", default_width=660, default_height=720, transient_for=parent, destroy_with_parent=True)
+        super().__init__(title="Outpost Monitor Settings", default_width=720, default_height=780, transient_for=parent, destroy_with_parent=True)
         self.app, self.store, self.settings = app, app.store, app.store.settings
         page = Adw.PreferencesPage()
         self.toasts = Adw.ToastOverlay(child=page)
@@ -18,7 +21,17 @@ class Options(Adw.Window):
         self.set_content(view)
 
         look = Adw.PreferencesGroup(title="Top bar")
-        look.add(self._choice("Style", "menuBarStyle", {k: v[0] for k, v in STYLES.items()}))
+        style = self._choice("Style", "menuBarStyle", {k: v[0] for k, v in STYLES.items()})
+        look.add(style)
+        place = self._choice("Names", "menuBarNamePlace", PLACES)
+        look.add(place)
+
+        def fits(*_):
+            numbers = self.settings["menuBarStyle"] == "numbers"
+            place.set_sensitive(not numbers)
+            place.set_subtitle("Always beside numbers" if numbers else "")
+        style.connect("notify::selected", fits)
+        fits()
         coloring = self._choice("Color", "menuBarColor", COLORS)
         coloring.connect("notify::selected", lambda *_: self.show_colors())
         look.add(coloring)
@@ -26,35 +39,42 @@ class Options(Adw.Window):
         self.show_colors()
         page.add(look)
 
-        self.machines = Adw.PreferencesGroup(title="Machines", description="The top one is leftmost in the top bar. Click a column title to change it for every machine.")
-        self.where = "bar"
-        switch = Gtk.Box(css_classes=["linked"], valign=Gtk.Align.CENTER)
-        first = None
-        for key, title in (("bar", "Top bar"), ("panel", "Panel")):
-            b = Gtk.ToggleButton(label=title, group=first, active=key == "bar")
-            first = first or b
-            b.connect("toggled", lambda b, k=key: b.get_active() and self.show_table(k))
-            switch.append(b)
-        self.machines.set_header_suffix(switch)
+        panel = Adw.PreferencesGroup(title="Panel")
+        panel.add(self._choice("Layout", "panelColumns", {0: "Automatic", 1: "1 column", 2: "2 columns", 3: "3 columns"}))
+        panel.add(self._choice("Clicking a machine", "panelClick", CLICKS))
+        page.add(panel)
+
+        self.machines = Adw.PreferencesGroup(title="Machines")
+        self.machines.set_header_suffix(switch({"bar": "Top bar", "panel": "Panel", "alerts": "Alerts"}, "bar", self.show_table))
+        self.buttons = box(margin_top=8)
+        for text, action in ("Add machine…", "app.add"), ("Edit machine list", "app.edit"), ("Reload", "app.reload"):
+            self.buttons.append(Gtk.Button(label=text, action_name=action))
+        self.remove_button = Gtk.MenuButton(label="Remove")
+        self.buttons.insert_child_after(self.remove_button, self.buttons.get_first_child())
         self.table = None
         self.show_table("bar")
         page.add(self.machines)
 
-        alerts = Adw.PreferencesGroup(title="Offline alerts")
-        self.notify_row = Adw.SwitchRow(title="Notify me when a machine goes offline", active=self.settings["offlineAlerts"])
+        history = Adw.PreferencesGroup(title="History", description="One line a minute for each machine, as CSV files on this computer. Older ones are deleted once a day. Click a machine in the panel to see its history.")
+        keep = self._choice("Keep readings and events for", "historyDays", {0: "Off", 7: "7 days", 30: "30 days", 90: "90 days"})
+        files = Gtk.Button(label="Show files", valign=Gtk.Align.CENTER)
+        files.connect("clicked", lambda _: app.show_history_files())
+        keep.add_suffix(files)
+        history.add(keep)
+        page.add(history)
+
+        general = Adw.PreferencesGroup(title="General")
+        login = Adw.SwitchRow(title="Open at login", active=app.at_login.on)
+        login.connect("notify::active", self._login_changed)
+        general.add(login)
+        self.notify_row = Adw.SwitchRow(title="Send alerts", active=self.settings["offlineAlerts"])
         self.notify_row.connect("notify::active", self._alerts_changed)
         test = Gtk.Button(label="Test", valign=Gtk.Align.CENTER)
         test.connect("clicked", lambda _: app.alerts.send_test())
         self.notify_row.add_suffix(test)
-        alerts.add(self.notify_row)
+        general.add(self.notify_row)
         if not app.notifier.allowed():
-            alerts.set_description("Notifications are off for this app, so alerts open in a window of their own. To change that: Settings > Notifications.")
-        page.add(alerts)
-
-        general = Adw.PreferencesGroup()
-        login = Adw.SwitchRow(title="Open at login", active=app.at_login.on)
-        login.connect("notify::active", self._login_changed)
-        general.add(login)
+            general.set_description("Notifications are off for this app, so alerts open in a window of their own. To change that: Settings > Notifications.")
         page.add(general)
 
     def _choice(self, title, key, names):
@@ -122,22 +142,52 @@ class Options(Adw.Window):
             self.toasts.add_toast(Adw.Toast(title=f"Could not change the login setting: {e.strerror or e}"))
 
     def _columns(self):
-        """(short title, long title, applies to this machine?, is on?, switch it)"""
+        """Checkboxes as (short title, long title, applies to this machine?, is on?, switch it), and
+        texts as (short title, long title, applies to this machine?, text field for this machine)."""
         s = self.settings
+
+        def having(test):
+            return lambda h: h.sample is None or bool(test(h.sample))
         if self.where == "bar":
-            yield "Show", "Show in the top bar", lambda h: True, lambda n: n not in s["menuBarHidden"], lambda n, on: s.toggle("menuBarHidden", n, not on)
+            yield "Name", "Name in the top bar", having(lambda _: True), self._name_field
+            yield "Show", "Show in the top bar", having(lambda _: True), lambda n: n not in s["menuBarHidden"], lambda n, on: s.toggle("menuBarHidden", n, not on)
             for g, (title, short, _) in GRAPHS.items():
-                yield (short, title, lambda h, g=g: h.sample is None or available(g, h.sample),
-                       lambda n, g=g: s.shows_graph(g, n), lambda n, on, g=g: s.show_graph(g, n, on))
-        else:
+                yield short, title, having(lambda r, g=g: available(g, r)), lambda n, g=g: s.shows_graph(g, n), lambda n, on, g=g: s.show_graph(g, n, on)
+        elif self.where == "panel":
             for p, (title, short) in PARTS.items():
-                yield (short, title, lambda h, p=p: h.sample is None or available(p, h.sample),
-                       lambda n, p=p: s.shows_part(p, n), lambda n, on, p=p: s.show_part(p, n, on))
-        yield "Alert", "Offline alerts", lambda h: True, lambda n: n not in s["offlineAlertsMuted"], lambda n, on: s.toggle("offlineAlertsMuted", n, not on)
+                yield short, title, having(lambda r, p=p: available(p, r)), lambda n, p=p: s.shows_part(p, n), lambda n, on, p=p: s.show_part(p, n, on)
+        else:
+            for key, short, title, test in (("offlineAlertsMuted", "Offline", "Offline alerts", lambda _: True),
+                                            ("healthAlertsMuted", "Health", "Alerts about RAID and containers", lambda r: r.arrays or r.containers)):
+                yield short, title, having(test), lambda n, k=key: n not in s[k], lambda n, on, k=key: s.toggle(k, n, not on)
+            for limit in LIMITS:
+                yield limit.short, limit.title, having(limit.values), lambda n, k=limit: self._limit_field(k, n)
+
+    def _name_field(self, n):
+        own = self.settings["menuBarLabels"].get(n)
+        w = Gtk.Entry(text=own if isinstance(own, str) else "", placeholder_text=n[:1], width_chars=8, max_width_chars=8, max_length=LONGEST_LABEL)
+        w.connect("changed", lambda w: self._changed(lambda: self.settings.set_label(n, w.get_text())))
+        return w
+
+    def _limit_field(self, limit, n):
+        """Empty and 0 both mean off."""
+        now = self.settings.limit(limit, n)
+        w = Gtk.Entry(text=str(now) if now else "", placeholder_text="off", xalign=1, width_chars=4, max_width_chars=4, max_length=3, input_purpose=Gtk.InputPurpose.DIGITS)
+
+        def typed(w):
+            text = w.get_text()
+            digits = "".join(c for c in text if c in "0123456789")
+            if digits != text:
+                w.set_css_classes(["error"])  # not a number: the limit stays as it was
+                return
+            w.set_css_classes([])
+            self._changed(lambda: self.settings.set_limit(limit, n, min(150, int(digits or 0))))
+        w.connect("changed", typed)
+        return w
 
     def _readings(self):
         """Which machines have which readings. Some need a moment, such as drive speeds."""
-        return [(h, [applies(h) for _, _, applies, _, _ in self._columns()]) for h in self.store.hosts]
+        return [(h, [c[2](h) for c in self._columns()]) for h in self.store.hosts]
 
     def refresh(self):
         if self._readings() != self.shown:
@@ -148,22 +198,34 @@ class Options(Adw.Window):
         self.shown = self._readings()
         if self.table:
             self.machines.remove(self.table)
-        grid = Gtk.Grid(column_spacing=6, row_spacing=2, margin_top=8, margin_bottom=8, margin_start=12, margin_end=12)
-        hosts, alerts_on = self.store.hosts, self.settings["offlineAlerts"]
-        for x, (short, title, applies, is_on, switch) in enumerate(self._columns(), 1):
-            usable = alerts_on or short != "Alert"
-            names = [h.config.name for h in hosts if applies(h)]
-            top = Gtk.Button(label=short, tooltip_text=f"{title}: click to change it for every machine", css_classes=["flat", "caption"], sensitive=usable)
-            top.connect("clicked", self._switch_column, names, is_on, switch)
+            self.machines.remove(self.buttons)
+        self.machines.set_description({
+            "bar": "The top one is leftmost in the top bar. Click a column title to change it for every machine.",
+            "panel": "Click a column title to change it for every machine.",
+            "alerts": "Temperatures and memory must stay at the limit for 3 minutes, disks for one. Clear a limit to switch it off. Health covers RAID and containers."}[where])
+        hosts = self.store.hosts
+        grid = Gtk.Grid(column_spacing=6, row_spacing=2, margin_top=8, margin_bottom=8, margin_start=12, margin_end=12,
+                        sensitive=where != "alerts" or self.settings["offlineAlerts"])
+        for x, (short, title, applies, *how) in enumerate(self._columns(), 1):
+            if len(how) == 2:
+                top = Gtk.Button(label=short, tooltip_text=f"{title}: click to change it for every machine", css_classes=["flat", "caption"])
+                top.connect("clicked", self._switch_column, [h.config.name for h in hosts if applies(h)], *how)
+            else:
+                top = Gtk.Label(label=short, tooltip_text=title, css_classes=["caption"])
             grid.attach(top, x, 0, 1, 1)
             for y, h in enumerate(hosts, 1):
                 n = h.config.name
-                if applies(h):
-                    shown = self.where == "panel" or short in ("Show", "Alert") or n not in self.settings["menuBarHidden"]
-                    w = Gtk.CheckButton(active=is_on(n), halign=Gtk.Align.CENTER, sensitive=usable and shown, tooltip_text=f"{title}: {n}")
-                    w.connect("toggled", self._switch_one, n, switch, short == "Show")
-                else:
+                if not applies(h):
                     w = Gtk.Label(label="–", css_classes=["dim-label"], tooltip_text=f"{n} has no reading for this")
+                elif len(how) == 2:
+                    is_on, change = how
+                    shown = where != "bar" or short == "Show" or n not in self.settings["menuBarHidden"]
+                    w = Gtk.CheckButton(active=is_on(n), sensitive=shown, tooltip_text=f"{title}: {n}")
+                    w.connect("toggled", self._switch_one, n, change, short == "Show")
+                else:
+                    w = how[0](n)
+                    w.update_property([Gtk.AccessibleProperty.LABEL], [f"{title}: {n}"])
+                w.set_halign(Gtk.Align.CENTER)
                 grid.attach(w, x, y, 1, 1)
         for y, h in enumerate(hosts, 1):
             grid.attach(Gtk.Label(label=h.config.name, xalign=0, hexpand=True, ellipsize=Pango.EllipsizeMode.END, tooltip_text=h.config.name), 0, y, 1, 1)
@@ -173,8 +235,28 @@ class Options(Adw.Window):
                 b.connect("clicked", self._move, h, step)
                 arrows.append(b)
             grid.attach(arrows, 20, y, 1, 1)
-        self.table = Gtk.Frame(child=grid)
+        self.table = Gtk.Frame(child=grid, visible=bool(hosts))
         self.machines.add(self.table)
+        self.machines.add(self.buttons)
+        choices = box(vertical=True, spacing=0)
+        for h in hosts:
+            b = Gtk.Button(label=h.config.name + "…", css_classes=["flat"])
+            b.connect("clicked", self._remove, h)
+            choices.append(b)
+        self.remove_button.set_popover(Gtk.Popover(child=choices))
+        self.remove_button.set_sensitive(bool(hosts))
+
+    def _remove(self, _, host):
+        self.remove_button.popdown()
+        name = host.config.name
+        ask = Adw.AlertDialog(heading=f"Remove {name} from Outpost Monitor?", body="Nothing changes on the machine itself."
+                              + (" Its SNMP login is deleted from this computer's keyring." if host.config.snmp is not None else "")
+                              + " Its saved history stays on this computer until it expires.")
+        ask.add_response("cancel", "Cancel")
+        ask.add_response("remove", "Remove")
+        ask.set_response_appearance("remove", Adw.ResponseAppearance.DESTRUCTIVE)
+        ask.connect("response", lambda _, answer: self.app.remove(host) if answer == "remove" else None)
+        ask.present(self)
 
     def _switch_one(self, button, name, switch, redraw):
         self._changed(lambda: switch(name, button.get_active()))

@@ -4,6 +4,7 @@
 `loop` runs everything on one thread: `loop.post(f)` from any thread, and
 `loop.later(seconds, f)`, which returns a function that cancels it."""
 import os
+import signal
 import subprocess
 import threading
 
@@ -29,7 +30,9 @@ class HostMonitor:
         """`credentials(address)` returns the SNMP login, or None if there is none yet."""
         self.config, self.loop, self.collector = config, loop, collector
         self.credentials, self.on_change = credentials, on_change
+        self.on_sample = lambda sample: None
         self.status, self.message = CONNECTING, ""
+        self.last_error = ""  # what ssh said when it last failed
         self.sample = None
         self.cpu_history, self.io_history, self.recent = [], [], []
         self._generation = self._failures = 0
@@ -44,10 +47,12 @@ class HostMonitor:
             self._set(CONNECTING)
         if self.config.snmp is not None:
             threading.Thread(target=self._read_snmp, args=(self.config.snmp, gen, self._stopped), daemon=True).start()
+        elif self.config.local:
+            self._start_collector(["/bin/sh", "-s"], gen)
         elif self.config.ssh:
-            self._start_ssh(gen)
+            self._start_collector([SSH, "-T", *SSH_OPTIONS, *map(os.path.expanduser, self.config.ssh), "sh -s"], gen)
         else:
-            self._set(DENIED, 'Needs "ssh" or "snmp" in hosts.json')
+            self._set(DENIED, 'Needs "ssh", "snmp" or "local" in hosts.json')
 
     def stop(self):
         self._generation += 1
@@ -55,9 +60,13 @@ class HostMonitor:
         if self._cancel_retry:
             self._cancel_retry()
             self._cancel_retry = None
-        if self._process:
-            self._process.terminate()
-            self._process = None
+        p, self._process = self._process, None
+        if p and p.poll() is None:
+            # The whole group: a local collector has started programs of its own.
+            try:
+                os.killpg(p.pid, signal.SIGTERM)
+            except OSError:
+                pass
 
     def _post(self, gen, f, *args):
         """Runs `f` on the main thread unless the connection was replaced meanwhile."""
@@ -75,12 +84,12 @@ class HostMonitor:
             self.cpu_history = (self.cpu_history + [s.cpu])[-HISTORY:]
         if s.io_total is not None:
             self.io_history = (self.io_history + [s.io_total])[-HISTORY:]
+        self.on_sample(s)
         self._set(LIVE)
 
-    # SSH
+    # SSH, and this computer
 
-    def _start_ssh(self, gen):
-        args = [SSH, "-T", *SSH_OPTIONS, *map(os.path.expanduser, self.config.ssh), "sh -s"]
+    def _start_collector(self, args, gen):
         try:
             # Its own session, so ssh has no terminal to ask questions on.
             p = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -92,9 +101,9 @@ class HostMonitor:
         errors = []
         reader = threading.Thread(target=lambda: errors.append(p.stderr.read()[-2000:]), daemon=True)
         reader.start()
-        threading.Thread(target=self._read_ssh, args=(p, gen, errors, reader), daemon=True).start()
+        threading.Thread(target=self._read_collector, args=(p, gen, errors, reader), daemon=True).start()
 
-    def _read_ssh(self, p, gen, errors, error_reader):
+    def _read_collector(self, p, gen, errors, error_reader):
         try:
             p.stdin.write(self.collector)
             p.stdin.close()
@@ -112,7 +121,7 @@ class HostMonitor:
         self._post(gen, self._ended, b"".join(errors).decode("utf-8", "replace"))
 
     def _ended(self, errors):
-        self._process = None
+        self._process, self.last_error = None, errors
         if "Permission denied" in errors or "Too many authentication" in errors:
             self._fail(DENIED, "Login refused: SSH key not accepted")
         elif "Host key verification failed" in errors:

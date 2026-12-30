@@ -3,14 +3,16 @@
 import json
 import os
 import queue
+import shutil
 import stat
+import subprocess
 import sys
 import tempfile
 import time
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
-from outpost_monitor import alerts, model, monitor, snmp, store, synology, view  # noqa: E402
+from outpost_monitor import alerts, history, model, monitor, newmachine, problems, snmp, store, synology, view  # noqa: E402
 
 
 class FakeLoop:
@@ -120,24 +122,215 @@ class Offline(unittest.TestCase):
         self.assertEqual(self.play(100, 200, {"b": True}) + self.play(200, 220, self.UP), [])
 
     def test_sending(self):
-        now, live, sent = [0], {"NAS": True, "Laptop": True}, []
-        settings = {"offlineAlerts": True, "offlineAlertsMuted": ["Laptop"]}
-        a = alerts.Alerts(settings, lambda: live, lambda: True, lambda: now[0], lambda *x: sent.append(x))
+        now, live, sent, log = [0], {"NAS": True, "Laptop": True}, [], []
+        settings = store.Settings("/nonexistent/settings.json")
+        settings["offlineAlertsMuted"] = ["Laptop"]
+        samples = {}
+        a = alerts.Alerts(settings, lambda: live, lambda: samples, lambda: True, lambda: now[0], lambda *x: sent.append(x), lambda *x: log.append(x))
         for state in (True, False):
             live.update(NAS=state, Laptop=state)
             for _ in range(15):
                 a.tick()
                 now[0] += 5
         self.assertEqual(sent, [("NAS is offline", "No answer for over a minute.")])
+        self.assertEqual(log, [("Laptop", "Offline"), ("NAS", "Offline")], "muted machines are still in the event log")
         settings["offlineAlerts"] = False
         live.update(NAS=True)
         a.tick()
-        self.assertEqual(len(sent), 1)
+        self.assertEqual((len(sent), log[-1]), (1, ("NAS", "Back online")))
+        settings["offlineAlerts"] = True
+        for arrays in (["md0"], [f"md{i}" for i in range(1, 7)]):
+            samples["NAS"] = model.Sample(arrays=[model.DiskArray(n, "DEGRADED", True) for n in arrays])
+            for _ in range(4):
+                a.tick()
+                now[0] += 5
+        self.assertEqual(sent[1:], [("NAS: md0 is DEGRADED", "Check its drives."),
+                                    ("NAS: 6 changes", "\n".join(f"md{i} is DEGRADED" for i in range(1, 5)) + "\nand 2 more")])
+        samples["NAS"], settings["healthAlertsMuted"] = model.Sample(arrays=[model.DiskArray("md9", "DEGRADED", True)]), ["NAS"]
+        for _ in range(4):
+            a.tick()
+            now[0] += 5
+        self.assertEqual(len(sent), 3, "health switched off")
 
     def test_sentences(self):
         self.assertEqual(alerts.sentence(["A"], "offline"), "A is offline")
         self.assertEqual(alerts.sentence(["A", "B"], "offline"), "A and B are offline")
         self.assertEqual(alerts.sentence(["A", "B", "C"], "back online"), "A, B, and C are back online")
+
+
+class Problems(unittest.TestCase):
+    """One tick every 5 seconds."""
+    def setUp(self):
+        self.watch, self.tracker = problems.ContainerWatch(), problems.ProblemTracker()
+
+    def play(self, start, end, sample, limit=90):
+        out = []
+        for now in range(start, end, 5):
+            found = {} if sample is None else {"pc": problems.conditions(sample, lambda x: limit if x.key == "cpuTemp" else 0, True, self.watch)}
+            out += [e.title for e in self.tracker.tick(now, found)]
+        return out
+
+    def heat(self, start, end, temp, limit=90):
+        return self.play(start, end, model.Sample(temp=temp), limit)
+
+    def boxes(self, start, end, *containers):
+        return self.play(start, end, model.Sample(containers=[model.Container(*c) for c in containers]))
+
+    def raid(self, start, end, state, fault=False):
+        return self.play(start, end, model.Sample(arrays=[model.DiskArray("Pool 1", state, fault)]))
+
+    def test_heat(self):
+        self.assertEqual(self.heat(0, 100, 95) + self.heat(100, 200, 50), [], "a short spike is ignored")
+        self.assertEqual(self.heat(200, 700, 95), ["pc: CPU is at 95°C"], "announced once")
+        self.assertEqual(self.heat(700, 1000, 87), [], "just under the limit is not over yet")
+        self.assertEqual(self.play(1000, 1100, None), [], "offline keeps the state")
+        self.assertEqual(self.heat(1100, 1400, 70), ["pc: CPU is back to 70°C"])
+        self.assertEqual(self.heat(1400, 1500, 95) + self.heat(9000, 9100, 95), [], "sleep does not count")
+        self.assertEqual(self.heat(9100, 9600, 99, limit=0), [], "0 is off")
+
+    def test_raid(self):
+        self.assertEqual(self.raid(0, 20, "DEGRADED", True), ["pc: Pool 1 is DEGRADED"])
+        self.assertEqual(self.raid(20, 100, "repairing"), [], "not healthy yet")
+        self.assertEqual(self.raid(100, 120, None), ["pc: Pool 1 is healthy again"])
+        self.assertEqual(self.raid(120, 200, "checking parity"), [], "routine")
+
+    def test_containers(self):
+        web, gone, old = ("web", "running", "Up 2 days"), ("web", "exited", "Exited (1)"), ("old", "exited", "Exited (0)")
+        self.assertEqual(self.boxes(0, 100, web, old), [], "those that never ran are fine")
+        self.assertEqual(self.boxes(100, 200, gone, old), ["pc: container web stopped"])
+        self.assertEqual(self.boxes(200, 300, web, old), ["pc: container web is running again"])
+        self.assertEqual(self.boxes(300, 400, ("web", "exited", "Exited (0) 1 second ago"), old), [], "a job that finished")
+        self.assertEqual(self.boxes(400, 410, web, old) + self.boxes(410, 500, old), [], "removed on purpose")
+        self.assertEqual(self.boxes(500, 600, ("x", "restarting", "Restarting (1)")), ["pc: container x is restarting"])
+
+    def test_every_limit(self):
+        s = model.Sample(temp=96, mem_total=100, mem_avail=3, gpus=[model.GPU(0, 0, 0, 40), model.GPU(0, 0, 0, 88)], disks=[model.Disk("/", 100, 94.6, 5.4)])
+        found = problems.conditions(s, lambda x: x.usual, True, self.watch)
+        self.assertEqual([(c.title, c.wrong, c.hold) for c in found], [
+            ("CPU is at 96°C", True, 180), ("GPU 1 is at 40°C", False, 180), ("GPU 2 is at 88°C", True, 180), ("Memory is at 97%", True, 180), ("/ is 95% full", True, 60)])
+        self.assertEqual(found[-1].detail, "At or over your limit of 90% for a minute.")
+
+
+class History(unittest.TestCase):
+    DAY = 1_798_588_800  # 2026-12-30 00:00 UTC
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.h = history.HistoryStore(self.dir.name + "/history")
+        self.addCleanup(self.h.work.shutdown)
+
+    def test_readings(self):
+        day, h = self.DAY, self.h
+        self.assertEqual((history.utc(day), history.parse_time("2026-12-30T00:00:00Z")), ("2026-12-30T00:00:00Z", day))
+        for cpu, t in ((0.2, day - 60), (0.4, day - 30), (0.9, day + 1), (0.5, day + 600), (0.5, day + 700)):
+            h.add("a/b", model.Sample(cpu=cpu), t)
+        r = h.readings("a/b", day - 3600, day + 3600)
+        self.assertEqual([(x.time, x.values[0]) for x in r], [(day - 60, 30), (day, 90), (day + 600, 50)], "minutes are averaged, across midnight")
+        self.assertIsNone(r[0].values[2], "missing readings stay empty")
+        self.assertEqual(sorted(os.listdir(h.folder("a/b"))), ["2026-12-29.csv", "2026-12-30.csv"])
+        p = history.points(r, history.METRICS[0], 120)
+        self.assertEqual([x.part for x in p], [0, 0, 1], "a gap starts a new line")
+        whole = history.points(r, history.METRICS[0], 2 * 86400)[0]
+        self.assertEqual((round(whole.mean, 3), whole.peak), (56.667, 90))
+        lines = h.export("a/b", day, day + 86400).splitlines()
+        self.assertEqual([x.count(",") for x in lines], [len(history.METRICS)] * 3)
+        keep = os.path.join(h.folder("a/b"), "notes.csv")
+        with open(keep, "w") as f:
+            f.write("mine")
+        h.log('pc, "big"', "disk / is 91% full", day - 40 * 86400)
+        h.log("pc", "Offline", day + 0.6 * 86400)
+        self.assertEqual([(e.machine, e.text) for e in h.events()], [('pc, "big"', "disk / is 91% full"), ("pc", "Offline")])
+        self.assertEqual([e.text for e in h.events("pc")], ["Offline"])
+        h.prune(30, day + 30.5 * 86400)
+        self.assertEqual([e.machine for e in h.events()], ["pc"])
+        self.assertEqual(len(h.readings("a/b", day - 86400, day + 86400)), 2)
+        self.assertTrue(os.path.exists(keep), "other files are left alone")
+
+    def test_same_files_as_the_mac(self):
+        """A file written by the macOS app, with a column this version does not know."""
+        os.makedirs(self.h.folder("NAS"))
+        with open(self.h.folder("NAS") + "/2026-12-30.csv", "w") as f:
+            f.write("time,new,memory,cpu\n2026-12-30T00:01:00Z,1.0,25.0,12.5\n2026-12-30T00:02:00Z,1.0,,13.0\nbroken")
+        self.assertEqual([r.values[:3] for r in self.h.readings("NAS", self.DAY, self.DAY + 3600)], [[12.5, 25.0, None], [13.0, None, None]])
+
+    def test_folder_names(self):
+        for name in ("../x", ".", "/etc", "a\0b", ""):
+            self.assertEqual(os.path.dirname(os.path.abspath(self.h.folder(name))), self.h.root, name)
+
+    def test_chart_numbers(self):
+        self.assertEqual([history.round_top(v) for v in (180 * 2**20, 1010, 0)], [200 * 2**20, 1024, 1])
+        for days, step in ((1, 6), (7, 48), (30, 168)):
+            marks = history.ticks(self.DAY - days * 86400, self.DAY)
+            self.assertTrue(3 <= len(marks) <= 6, marks)
+
+
+class Adding(unittest.TestCase):
+    def new(self, **fields):
+        return newmachine.NewMachine(**{"name": "Box", "address": "box.example.com", **fields})
+
+    def test_ssh(self):
+        self.assertEqual(self.new(name=" Box ").config, model.HostConfig("Box", ssh=["box.example.com"]))
+        self.assertEqual(self.new(user="me", port="2222", key="~/.ssh/k").config.ssh, ["-i", "~/.ssh/k", "-p", "2222", "me@box.example.com"])
+        self.assertIsNone(self.new(user="me", port="2222").problem([]))
+        self.assertIsNotNone(self.new().problem([model.HostConfig("box")]), "same name")
+        for bad in ({"address": "-oProxyCommand=x"}, {"address": "a b"}, {"address": ""}, {"user": "-x"}, {"user": "a@b"}, {"port": "0"}, {"port": "70000"}, {"port": "x"}, {"name": " "}):
+            self.assertIsNotNone(self.new(**bad).problem([]), bad)
+
+    def test_other_kinds(self):
+        nas = self.new(kind="synology", address="10.0.0.2", login_user="u", login_auth="12345678", login_priv="1234567")
+        self.assertIsNotNone(nas.problem([]), "short password")
+        nas.login_priv = "12345678"
+        self.assertEqual((nas.problem([]), nas.config), (None, model.HostConfig("Box", snmp="10.0.0.2")))
+        self.assertNotIn("12345678", repr(nas))
+        here = self.new(kind="local", address="")
+        self.assertIsNone(here.problem([]))
+        self.assertIsNotNone(here.problem([model.HostConfig("x", local=True)]))
+
+    def test_saving_a_key(self):
+        with tempfile.TemporaryDirectory() as d:
+            for start, expected in (("old key", "old key\nnew key\n"), ("old key\n", "old key\nnew key\n"), (None, "new key\n")):
+                path = d + "/new/known_hosts"
+                if start:
+                    path = d + "/known"
+                    with open(path, "w") as f:
+                        f.write(start)
+                newmachine.save_key(newmachine.ServerKey("new key", "", path))
+                with open(path) as f:
+                    self.assertEqual(f.read(), expected)
+            self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
+
+    @unittest.skipUnless(os.path.exists("/usr/sbin/sshd"), "needs sshd")
+    def test_unknown_server(self):
+        """Refused at first, then trusted, against an SSH server of its own on localhost."""
+        d = tempfile.mkdtemp(prefix="outpost-ssh-")
+        self.addCleanup(shutil.rmtree, d)
+        for key in ("host", "good"):
+            subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", f"{d}/{key}"], check=True)
+        shutil.copy(d + "/good.pub", d + "/allowed")
+        with open(d + "/conf", "w") as f:
+            f.write(f"ListenAddress 127.0.0.1\nPort 16122\nHostKey {d}/host\nAuthorizedKeysFile {d}/allowed\nPasswordAuthentication no\n"
+                    "KbdInteractiveAuthentication no\nUsePAM no\nStrictModes no\nPidFile none\n")
+        server = subprocess.Popen(["/usr/sbin/sshd", "-D", "-e", "-f", d + "/conf"], stderr=subprocess.DEVNULL)
+        self.addCleanup(server.wait)
+        self.addCleanup(server.terminate)
+        time.sleep(0.5)
+        ssh = ["-p", "16122", "-i", d + "/good", "-o", f"UserKnownHostsFile={d}/known", "-F", "none", "127.0.0.1"]
+        with open(store.resource("collector.sh"), "rb") as f:
+            loop, h = FakeLoop(), monitor.HostMonitor(model.HostConfig("A", ssh=ssh), None, f.read(), lambda a: None)
+        h.loop = loop
+        self.addCleanup(h.stop)
+        h.start()
+        loop.until(lambda: h.status == monitor.DENIED)
+        self.assertIn("Host key verification failed", h.last_error)
+        key = newmachine.fetch_key(ssh)
+        shown = subprocess.run(["ssh-keygen", "-lf", d + "/host.pub"], capture_output=True, text=True).stdout.split()[1]
+        self.assertEqual((key.fingerprint, key.file), (shown, d + "/known"))
+        newmachine.save_key(key)
+        h.start()
+        loop.until(lambda: h.status == monitor.LIVE, 20)
+        with self.assertRaises(newmachine.UseTerminal):
+            newmachine.fetch_key(["-J", "other", *ssh])
 
 
 class Machines(unittest.TestCase):
@@ -153,8 +346,14 @@ class Machines(unittest.TestCase):
         self.assertEqual(json.loads(moved)[0]["ssh"], ["-i", "~/.ssh/id", "u@h"])
         self.assertEqual(self.names(model.reordered(self.LIST, ["C"])), ["C", "A", "NAS"])
 
+    def test_add_and_remove(self):
+        here = model.HostConfig("This computer", local=True)
+        more = model.adding('[{"name":"A","ssh":["a"],"color":"red"}]', here)
+        self.assertEqual(more, '[\n  { "name": "A", "color": "red", "ssh": ["a"] },\n  { "name": "This computer", "local": true }\n]\n')
+        self.assertEqual(model.parse_hosts(model.removing(more, "A")), [here])
+
     def test_bad_files(self):
-        for bad in ("[{", "{}", '[{"ssh":["a"]}]', '[{"name":"A","ssh":"a"}]', '[{"name":"A","snmp":5}]'):
+        for bad in ("[{", "{}", '[{"ssh":["a"]}]', '[{"name":"A","ssh":"a"}]', '[{"name":"A","snmp":5}]', '[{"name":"A","local":"yes"}]'):
             with self.assertRaises(ValueError):
                 model.parse_hosts(bad)
         with self.assertRaises(ValueError):
@@ -162,7 +361,7 @@ class Machines(unittest.TestCase):
 
     def test_example_file(self):
         with open(store.resource("hosts.example.json")) as f:
-            self.assertEqual(len(model.parse_hosts(f.read())), 2)
+            self.assertEqual([h.local for h in model.parse_hosts(f.read())], [None, None, True])
 
 
 class Collector(unittest.TestCase):
@@ -187,7 +386,7 @@ class Collector(unittest.TestCase):
         first, linux, none = self.feed(
             ["uptime 100.00 1", "io nvme0n1 1000000 0 500", "containers", "container running|Up 2 days (healthy)|web",
              "container exited|Exited (0) 3 days ago|old job", "container running|Up 1 hour (unhealthy)|db"],
-            ["uptime 102.00 1", "io nvme0n1 5000000 2000000 1500", "io sdb 1 1 1", "proc 200.0 2048 3 my worker", "gproc 100 llama",
+            ["cores 4", "uptime 102.00 1", "io nvme0n1 5000000 2000000 1500", "io sdb 1 1 1", "proc 200.0 2048 3 my worker", "gproc 100 llama", "gproc 50 llama",
              "array md0 ok", "array md1 DEGRADED"],
             ["uptime 104 1", "containers"])
         self.assertEqual(first.drive_io, [])
@@ -196,6 +395,9 @@ class Collector(unittest.TestCase):
         self.assertEqual([c.name for c in linux.containers], ["web", "old job", "db"], "kept between lists")
         self.assertEqual(linux.warnings, ["md1: DEGRADED", "Container db: unhealthy"])
         self.assertEqual(none.containers, [])
+        self.assertEqual(linux.programs, [model.Program("my worker", 0.5, 2097152, 3)], "a share of all cores")
+        self.assertEqual(linux.gpu_programs, [model.Program("llama", None, 150 * 1048576, 2)], "added up")
+        self.assertEqual((none.programs, none.gpu_programs), (linux.programs, linux.gpu_programs), "kept between lists")
 
     def test_macos(self):
         self.assertEqual(self.feed(["cpupct 37.5", "cores 10"])[0].cpu, 0.375)
@@ -236,6 +438,18 @@ class SSH(unittest.TestCase):
         for option in ("BatchMode=yes", "StrictHostKeyChecking=yes", "IdentityAgent=none", f"-i {os.path.expanduser('~/key')} u@h sh -s"):
             self.assertIn(option, args)
 
+    def test_this_computer_without_ssh(self):
+        h = self.host("exit 1", local=True)
+        h.start()
+        self.loop.until(lambda: h.sample, 20)
+        p = h._process
+        self.assertFalse(os.path.exists(self.dir.name + "/log"), "ssh is not used")
+        h.stop()
+        p.wait(5)
+        time.sleep(0.3)
+        left = subprocess.run(["ps", "-A", "-o", "pgid=,command="], capture_output=True, text=True).stdout
+        self.assertEqual([x for x in left.splitlines() if x.split()[0] == str(p.pid) and "<defunct>" not in x], [], "nothing is left running")
+
     def test_refused_login_is_never_retried(self):
         for text in ("u@h: Permission denied (publickey).", "Received disconnect: Too many authentication failures", "Host key verification failed."):
             with self.subTest(text):
@@ -243,6 +457,7 @@ class SSH(unittest.TestCase):
                 h.start()
                 self.loop.until(lambda: h.status == monitor.DENIED)
                 self.assertEqual(self.loop.timers, [])
+                self.assertIn(text, h.last_error)
 
     def test_retries_less_and_less_often(self):
         h = self.host('echo "ssh: connect to host h port 22: No route to host" >&2; exit 255')
@@ -328,12 +543,45 @@ class Choices(unittest.TestCase):
         s = self.store()
         s.reload()
         s.stop()
-        self.assertEqual((len(s.hosts), s.error), (2, None))
+        self.assertEqual((s.hosts, s.error), ([], None))
+        self.assertIsNone(s.add(model.HostConfig("New", ssh=None)))
+        self.assertEqual([h.config.name for h in self.reloaded().hosts], ["New"])
         with open(self.dir.name + "/hosts.json", "w") as f:
             f.write("[{")
         s.reload()
         self.assertEqual(s.hosts, [])
         self.assertIn("hosts.json", s.error)
+
+    def reloaded(self):
+        s = self.store()
+        s.reload()
+        return s
+
+    def test_remove(self):
+        with open(self.dir.name + "/hosts.json", "w") as f:
+            f.write('[{"name":"A"},{"name":"N1","snmp":"10.0.0.2"},{"name":"N2","snmp":"10.0.0.2"}]')
+        s = self.reloaded()
+        self.assertEqual([s.remove(h) for h in list(s.hosts)], [None, None, "10.0.0.2"], "a login is kept while another machine uses it")
+        self.assertEqual(self.reloaded().hosts, [])
+
+    def test_labels_and_limits(self):
+        s, limit = self.store().settings, problems.LIMITS[0]
+        self.assertEqual((s.label("Desk"), s.limit(limit, "Desk")), ("D", 95))
+        s.set_label("Desk", " Main machine 2 ")
+        s.set_limit(limit, "Desk", 0)
+        s = self.store().settings
+        self.assertEqual((s.label("Desk"), s.limit(limit, "Desk"), s.limit(limit, "B"), s.limit(problems.LIMITS[1], "Desk")), ("Main machine", 0, 95, 87))
+        s.set_label("Desk", "")
+        self.assertEqual(s.label("Desk"), "D")
+
+    def test_history_is_optional(self):
+        s = self.reloaded()
+        s.history = history.HistoryStore(self.dir.name + "/history")
+        s.hosts[0].on_sample(model.Sample(cpu=0.5))
+        s.settings["historyDays"] = 0
+        s.hosts[1].on_sample(model.Sample(cpu=0.5))
+        s.log("A", "Offline")
+        self.assertEqual((list(s.history.minutes), s.history.events()), (["A"], []))
 
     def test_statuses(self):
         s = self.store()
@@ -364,6 +612,32 @@ class View(unittest.TestCase):
         self.settings.show_part("disk", "Desk", False)
         self.assertNotIn(("header", "Disk I/O"), [r[:2] for r in view.rows(self.host, self.settings)])
 
+    def test_expanded_card(self):
+        self.host.sample.programs = [model.Program(f"p{i}", i / 100, 100 - i, i) for i in range(7)]
+        self.host.sample.containers = [model.Container("a", "running", "Up"), model.Container("b", "exited", "Exited (0)")]
+        line, lists, more = view.rows(self.host, self.settings, expanded=True)[-3:]
+        self.assertEqual(line, ("line", ""))
+        self.assertEqual([x[0] for x in lists[2]], [("p6 ×6", "6.0%"), ("p0 ×0", "100 B")])
+        self.assertEqual([len(x) for x in lists[2]], [5, 5])
+        self.assertEqual(more[2], "Containers: 1 running, 1 not")
+        self.assertEqual([p.name for p in view.programs(self.host.sample, "cpu")], ["p6", "p5", "p4", "p3", "p2", "p1"], "idle ones are left out")
+
+    def test_few_and_many_drives(self):
+        def kinds(n):
+            self.host.sample.volume_io, self.host.sample.drive_io = [], [model.DiskIO(f"sd{i}", 1.0, 2.0, 0.1) for i in range(n)]
+            return [r[0] for r in view.rows(self.host, self.settings)][5:-1]
+        self.assertEqual((kinds(2), kinds(4)), (["meter", "meter"], ["drives"]))
+
+    def test_columns(self):
+        self.assertEqual([view.columns(n, self.settings) for n in (1, 3, 4, 9)], [1, 1, 2, 2])
+        self.settings["panelColumns"] = 3
+        self.assertEqual([view.columns(n, self.settings) for n in (1, 2, 9)], [1, 2, 3])
+
+    def test_summary(self):
+        self.assertEqual(view.summary(self.host), "4 cores · CPU 50% · memory 50 B of 100 B · 41°C · up 0h 0m")
+        self.host._fail(monitor.OFFLINE, "no route")
+        self.assertEqual(view.summary(self.host), "Offline: no route")
+
     def test_top_bar(self):
         def cells():
             return view.cells([self.host], self.settings)
@@ -378,10 +652,19 @@ class View(unittest.TestCase):
             from outpost_monitor import icon
         except ImportError:
             self.skipTest("needs pycairo")
-        for style, width in (("bars", 28), ("lines", 88), ("numbers", 94)):
-            self.settings["menuBarStyle"] = style
-            picture = icon.svg(view.cells([self.host], self.settings), self.settings).decode()
-            self.assertIn(f'width="{width}px" height="18px"', picture)
+
+        def width(style, place="beside", name=""):
+            self.settings["menuBarStyle"], self.settings["menuBarNamePlace"] = style, place
+            self.settings.set_label("Desk", name)
+            return icon.Layout(view.cells([self.host], self.settings), self.settings).width
+        self.assertTrue(27 <= width("bars") < width("lines") < width("numbers") < 110)
+        self.assertGreater(width("bars", name="Desktop"), width("bars") + 20)
+        self.assertLess(width("lines", "under", "Desktop"), width("lines", "beside", "Desktop") - 20)
+        self.assertEqual(width("numbers", "under"), width("numbers"), "always beside numbers")
+        for style, place in (("bars", "beside"), ("lines", "under"), ("numbers", "beside")):
+            width(style, place, "Desk")
+            self.assertIn('height="18px"', icon.svg(view.cells([self.host], self.settings), self.settings).decode())
+        width("bars")
         def fills(coloring):
             self.settings["menuBarColor"] = coloring
             return icon.svg(view.cells([self.host], self.settings), self.settings)

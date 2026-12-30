@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Draws the top bar icon: each shown machine's initial and its graphs. Mirrors menuBarIcon in MenuBar.swift."""
+"""Draws the top bar icon: each shown machine's name and its graphs. Mirrors menuBarIcon in MenuBar.swift."""
 import io
+import math
 
 import cairo
 
@@ -8,7 +9,7 @@ from . import resource
 from .monitor import RECENT
 from .view import GRAPHS, STYLES, color, level, percent, points
 
-HEIGHT = 18
+HEIGHT, GAP = 18, 5  # the gap is between machines
 INK = (1.0, 1.0, 1.0)  # GNOME's top bar is dark in both light and dark style
 
 
@@ -26,53 +27,75 @@ def rounded(c, x, y, w, h, r):
     c.close_path()
 
 
-def _text(c, text, x, baseline, size, color, alpha, bold=False, room=None):
+def _font(c, size, bold):
     c.select_font_face("Ubuntu Sans", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD if bold else cairo.FONT_WEIGHT_NORMAL)
     c.set_font_size(size)
-    if room and (width := c.text_extents(text).x_advance) > room:
-        c.set_font_size(size * room / width)
+
+
+def _text(c, text, x, baseline, size, color, alpha, bold=False):
+    _font(c, size, bold)
     c.set_source_rgba(*color, alpha)
     c.move_to(x, baseline)
     c.show_text(text)
 
 
-def draw(c, cells, style, settings):
-    coloring = settings["menuBarColor"]
-    each, x = STYLES[style][1], 0
-    for letter, live, bars in cells:
-        _text(c, letter, x + 1, 13, 11, INK, 1 if live else 0.4, bold=True, room=9)
+class Layout:
+    """Where each machine's name and graphs go. Names are beside the graphs, or small and under them."""
+
+    def __init__(self, cells, settings):
+        self.style = settings["menuBarStyle"] if settings["menuBarStyle"] in STYLES else "bars"
+        # Numbers fill the height, so there is no room for a name under them.
+        self.under = settings["menuBarNamePlace"] == "under" and self.style != "numbers"
+        self.size, self.each = 7.5 if self.under else 10, STYLES[self.style][1]
+        self.top, self.height = (0, 9.5) if self.under else (2, 14)
+        c = cairo.Context(cairo.ImageSurface(cairo.FORMAT_A8, 1, 1))
+        _font(c, self.size, True)
+        self.places, x = [], GAP / 2  # x of the name, x of the first graph
+        for name, _, bars in cells:
+            n = math.ceil(c.text_extents(name).x_advance)
+            # The last graph's gap is left out: the space between machines is the same for all.
+            g = max(0, len(bars) * self.each - (1 if self.style == "bars" else 3))
+            width = max(n, g) if self.under else n + (2 + g if g else 0)
+            self.places.append((x + (width - n) / 2, x + (width - g) / 2) if self.under else (x, x + n + 2))
+            x += width + GAP
+        self.width = x - GAP / 2
+
+
+def draw(c, cells, at, settings):
+    coloring, style, top, height = settings["menuBarColor"], at.style, at.top, at.height
+    for (name, live, bars), (name_x, start) in zip(cells, at.places):
+        _text(c, name, name_x, 16.5 if at.under else 12.5, at.size, INK, 1 if live else 0.4, bold=True)
         for j, (graph, v, past) in enumerate(bars):
-            left = x + 11 + j * each
+            left = start + j * at.each
             paint = INK if coloring == "mono" else rgb(color(graph if coloring == "graph" else level(v), settings))
             if style == "bars":
-                rounded(c, left, 2, 4, 14, 1)
+                rounded(c, left, top, 4, height, 1)
                 c.set_source_rgba(*INK, 0.28 if live else 0.15)
                 c.fill()
                 if live:
-                    h = max(1, 14 * v)
-                    c.rectangle(left, 16 - h, 4, h)
+                    h = max(1, height * v)
+                    c.rectangle(left, top + height - h, 4, h)
                     c.set_source_rgb(*paint)
                     c.fill()
             elif style == "lines":
-                rounded(c, left, 2, 22, 14, 2)
+                rounded(c, left, top, 22, height, 2)
                 c.set_source_rgba(*INK, 0.12)
                 c.fill()
                 if len(past) > 1:
-                    line = [(left + px, 2 + py) for px, py in points(past, 1, RECENT, 22, 14, 0.5)]
+                    line = [(left + px, top + py) for px, py in points(past, 1, RECENT, 22, height, 0.5)]
                     for p in line:
                         c.line_to(*p)
                     c.set_source_rgb(*paint)
                     c.set_line_width(1)
                     c.stroke_preserve()
-                    c.line_to(line[-1][0], 16)
-                    c.line_to(line[0][0], 16)
+                    c.line_to(line[-1][0], top + height)
+                    c.line_to(line[0][0], top + height)
                     c.set_source_rgba(*paint, 0.35)
                     c.fill()
             else:
                 faded = 1 if live else 0.4
                 _text(c, GRAPHS[graph][1], left, 7, 6.5, INK, 0.7 * faded)
                 _text(c, percent(v) if live else "–", left, 16, 10, paint, faded)
-        x += 13 + len(bars) * each
 
 
 def svg(cells, settings):
@@ -80,10 +103,9 @@ def svg(cells, settings):
     if not cells:  # always leave something to click
         with open(resource("MenuBarIcon.svg"), "rb") as f:
             return f.read().replace(b"#000", b"#fff")
-    style = settings["menuBarStyle"] if settings["menuBarStyle"] in STYLES else "bars"
-    out, width = io.BytesIO(), sum(13 + len(bars) * STYLES[style][1] for _, _, bars in cells)
+    out, at = io.BytesIO(), Layout(cells, settings)
     # The tray squeezes anything narrower than this into a square.
-    with cairo.SVGSurface(out, max(width, HEIGHT * 1.5), HEIGHT) as surface:
+    with cairo.SVGSurface(out, max(at.width, HEIGHT * 1.5), HEIGHT) as surface:
         surface.set_document_unit(cairo.SVGUnit.PX)
-        draw(cairo.Context(surface), cells, style, settings)
+        draw(cairo.Context(surface), cells, at, settings)
     return out.getvalue()

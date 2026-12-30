@@ -31,14 +31,14 @@ rm -rf "$APP"
 
 if [ "$1" = --remove ]; then
   rm -f "$DESKTOP" "$ICON" "$BIN" "${XDG_CONFIG_HOME:-$HOME/.config}/autostart/$ID.desktop"
-  echo "Removed. Your machine list is still in ~/.config/outpost-monitor."
+  echo "Removed. Your machine list and settings are still in ~/.config/outpost-monitor, and saved readings in ~/.local/state/outpost-monitor."
   exit
 fi
 
 mkdir -p "$APP/outpost_monitor" "$APP/Resources" "$(dirname "$DESKTOP")" "$(dirname "$ICON")" "$(dirname "$BIN")"
 cp linux/outpost-monitor "$APP/"
 cp linux/outpost_monitor/*.py "$APP/outpost_monitor/"
-cp Resources/collector.sh Resources/hosts.example.json Resources/MenuBarIcon.svg "$APP/Resources/"
+cp Resources/collector.sh Resources/MenuBarIcon.svg "$APP/Resources/"
 cp design/icon.svg "$ICON"
 ln -sf "$APP/outpost-monitor" "$BIN"
 cat > "$DESKTOP" <<END

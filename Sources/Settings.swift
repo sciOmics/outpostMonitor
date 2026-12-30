@@ -40,34 +40,60 @@ struct SettingsView: View {
         Binding(get: { !alerts.muted.contains(n) }, set: { on in if on { alerts.muted.remove(n) } else { alerts.muted.insert(n) } })
     }
 
+    private func remove(_ h: HostMonitor) {
+        let a = NSAlert(), n = h.config.name
+        a.messageText = "Remove \(n) from Outpost Monitor?"
+        a.informativeText = "Nothing changes on the machine itself." + (h.config.snmp != nil ? " Its SNMP login is deleted from your Mac's keychain." : "") + " Its saved history stays on this Mac until it expires."
+        a.addButton(withTitle: "Remove"); a.addButton(withTitle: "Cancel")
+        if a.runModal() == .alertFirstButtonReturn { store.remove(h) }
+    }
+    private func health(_ n: String) -> Binding<Bool> {
+        Binding(get: { !alerts.healthMuted.contains(n) }, set: { on in if on { alerts.healthMuted.remove(n) } else { alerts.healthMuted.insert(n) } })
+    }
+    private func name(_ n: String) -> Binding<String> {
+        Binding(get: { store.options.labels[n] ?? "" }, set: { store.options.labels[n] = $0.isEmpty ? nil : String($0.prefix(MenuBarOptions.longestLabel)) })
+    }
+    /// Empty and 0 both mean off.
+    private func limit(_ l: Limit, _ n: String) -> Binding<String> {
+        Binding(get: { let v = alerts.limit(l, n); return v == 0 ? "" : "\(v)" },
+                set: { alerts.limits[n, default: [:]][l.rawValue] = min(150, Int($0.filter(\.isNumber).prefix(3)) ?? 0) })
+    }
+
     /// Listed in menu bar order: the top one is leftmost.
     private var machines: some View {
         let names = store.hosts.map(\.config.name)
         return Grid(alignment: .center, horizontalSpacing: 5, verticalSpacing: 4) {
             GridRow {
                 Text("Left to right").fixedSize().gridColumnAlignment(.leading)
-                if store.tableForPanel {
+                switch store.table {
+                case .panel:
                     ForEach(PanelItem.allCases) { i in title(i.short, i.title, having(i.available).map { part(i, $0) }) }
-                } else {
+                case .menuBar:
+                    Text("Name").frame(width: 74, alignment: .leading)
                     title("Show", "Show in the menu bar", names.map { has(\.hidden, $0, inverted: true) })
                     ForEach(Graph.allCases) { g in
                         title(g.short, g.title, color: store.options.color == .graph ? Color(nsColor: store.options.nsColor(g.slot)) : nil, having { g.value($0) != nil }.map { bar(g, $0) })
                     }
+                case .alerts:
+                    title("Offline", "Offline alerts", names.map(alert))
+                    title("Health", "Alerts about RAID and containers", having { !$0.arrays.isEmpty || !$0.containers.isEmpty }.map(health))
+                    ForEach(Limit.allCases) { l in Text(l.short).fixedSize().help("\(l.title): alert at or above this. Empty means no alert.") }
                 }
-                title("Alert", "Offline alerts", names.map(alert)).disabled(!alerts.enabled)
                 Text("Order")
             }.foregroundStyle(.secondary).font(.system(size: 10))
             ForEach(store.hosts) { h in
                 let n = h.config.name
                 GridRow {
                     Text(n).lineLimit(1).truncationMode(.tail).frame(width: 70, alignment: .leading).help(n)
-                    if store.tableForPanel {
+                    switch store.table {
+                    case .panel:
                         ForEach(PanelItem.allCases) { i in
                             if let s = h.sample, !i.available(s) { missing(i.title, n) } else {
                                 Toggle("\(i.title) of \(n) in the panel", isOn: part(i, n))
                             }
                         }
-                    } else {
+                    case .menuBar:
+                        TextField(String(n.prefix(1)), text: name(n)).frame(width: 74).accessibilityLabel("Name of \(n) in the menu bar")
                         let shown = has(\.hidden, n, inverted: true)
                         Toggle("Show \(n) in the menu bar", isOn: shown)
                         ForEach(Graph.allCases) { g in
@@ -75,8 +101,17 @@ struct SettingsView: View {
                                 Toggle("\(g.title) of \(n) in the menu bar", isOn: bar(g, n)).disabled(!shown.wrappedValue)
                             }
                         }
+                    case .alerts:
+                        Toggle("Alert me when \(n) is offline", isOn: alert(n))
+                        if let s = h.sample, s.arrays.isEmpty, s.containers.isEmpty { missing("RAID and containers", n) } else {
+                            Toggle("Alert me about RAID and containers of \(n)", isOn: health(n))
+                        }
+                        ForEach(Limit.allCases) { l in
+                            if let s = h.sample, l.values(s).isEmpty { missing(l.title, n) } else {
+                                TextField("off", text: limit(l, n)).multilineTextAlignment(.trailing).frame(width: 38).accessibilityLabel("\(l.title) limit of \(n)")
+                            }
+                        }
                     }
-                    Toggle("Alert me about \(n)", isOn: alert(n)).disabled(!alerts.enabled)
                     HStack(spacing: 2) {
                         Button { store.move(h, by: -1) } label: { Image(systemName: "chevron.up") }
                             .disabled(h.id == store.hosts.first?.id).accessibilityLabel("Move \(n) left").help("Move left in the menu bar")
@@ -85,7 +120,7 @@ struct SettingsView: View {
                     }.buttonStyle(.borderless)
                 }.labelsHidden()
             }
-        }
+        }.textFieldStyle(.roundedBorder)
     }
 
     /// The color wells of the chosen color mode.
@@ -117,11 +152,22 @@ struct SettingsView: View {
     }
 
     var body: some View {
+        // Scrolls when it is taller than the screen.
+        ScrollView { sections }.scrollBounceBehavior(.basedOnSize)
+            .frame(width: 500).frame(maxHeight: (NSScreen.main?.visibleFrame.height ?? 900) - 40).fixedSize(horizontal: true, vertical: true)
+    }
+
+    private var sections: some View {
         VStack(alignment: .leading, spacing: 14) {
             if let e = store.configError { Text(e).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
             section("Menu bar graphs") {
                 Picker("Style", selection: $store.options.style) { ForEach(BarStyle.allCases) { Text($0.title).tag($0) } }
                     .pickerStyle(.segmented).fixedSize()
+                HStack {
+                    Picker("Names", selection: $store.options.place) { ForEach(NamePlace.allCases) { Text($0.title).tag($0) } }
+                        .pickerStyle(.segmented).fixedSize().disabled(store.options.style == .numbers)
+                    if store.options.style == .numbers { Text("Always beside numbers").foregroundStyle(.secondary) }
+                }
                 HStack {
                     Picker("Color", selection: $store.options.color) { ForEach(BarColor.allCases) { Text($0.title).tag($0) } }
                         .pickerStyle(.segmented).fixedSize()
@@ -133,19 +179,42 @@ struct SettingsView: View {
                 case .load: wells([(.normal, "Normal"), (.high, "From 75%"), (.critical, "From 90%")])
                 }
             }
-            section("Machines") {
-                Picker("Show", selection: $store.tableForPanel) { Text("In the menu bar").tag(false); Text("In the panel").tag(true) }
+            section("Panel") {
+                Picker("Layout", selection: $store.options.columns) {
+                    Text("Automatic").tag(0); Text("1 column").tag(1); Text("2 columns").tag(2); Text("3 columns").tag(3)
+                }.pickerStyle(.segmented).fixedSize()
+                Picker("Clicking a machine", selection: $store.options.click) { ForEach(ClickAction.allCases) { Text($0.title).tag($0) } }
                     .pickerStyle(.segmented).fixedSize()
-                machines
+            }
+            section("Machines") {
+                Picker("Machines", selection: $store.table) { ForEach(Store.Table.allCases) { Text($0.rawValue).tag($0) } }
+                    .pickerStyle(.segmented).fixedSize().labelsHidden()
+                machines.disabled(store.table == .alerts && !alerts.enabled)
+                if store.table == .alerts {
+                    Text("Temperatures and memory must stay at the limit for 3 minutes, disks for one. Clear a limit to switch it off. Health covers RAID and containers.")
+                        .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
                 HStack {
+                    Button("Add machine…") { Windows.shared.add() }
+                    Menu("Remove") { ForEach(store.hosts) { h in Button(h.config.name + "…") { remove(h) } } }.fixedSize().disabled(store.hosts.isEmpty)
                     Button("Edit machine list") { NSWorkspace.shared.open([Store.configURL], withApplicationAt: URL(fileURLWithPath: "/System/Applications/TextEdit.app"), configuration: .init()) }
                     Button("Reload") { store.reload() }.help("Read the machine list again and reconnect")
                 }
             }
+            section("History") {
+                HStack {
+                    Picker("Keep readings and events for", selection: $store.keepDays) {
+                        Text("Off").tag(0); Text("7 days").tag(7); Text("30 days").tag(30); Text("90 days").tag(90)
+                    }.fixedSize()
+                    Button("Show files") { store.showHistoryFiles() }
+                }
+                Text("One line a minute for each machine, as CSV files on this Mac. Older ones are deleted once a day. Click a machine in the panel to see its history.")
+                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
             section("General") {
                 Toggle("Open at login", isOn: Binding(get: { store.opensAtLogin }, set: { store.setOpensAtLogin($0) }))
                 HStack {
-                    Toggle("Notify me when a machine goes offline", isOn: $alerts.enabled).fixedSize()
+                    Toggle("Send alerts", isOn: $alerts.enabled).fixedSize()
                     Button("Test") { alerts.sendTest() }.disabled(!alerts.enabled)
                 }
                 if alerts.enabled && alerts.blocked {
@@ -155,24 +224,6 @@ struct SettingsView: View {
             }
         }
         .toggleStyle(.checkbox).controlSize(.small).font(.system(size: 11))
-        .padding(16).frame(width: 440)
-    }
-}
-
-/// The Settings window. One at a time, and the app stays out of the Dock.
-@MainActor final class SettingsWindow {
-    static let shared = SettingsWindow()
-    private var window: NSWindow?
-    func show() {
-        if window == nil {
-            let w = NSWindow(contentViewController: NSHostingController(rootView: SettingsView(store: .shared, alerts: Store.shared.alerts)))
-            w.title = "Outpost Monitor Settings"
-            w.styleMask = [.titled, .closable, .miniaturizable]
-            w.isReleasedWhenClosed = false
-            w.center()
-            window = w
-        }
-        NSApp.activate(ignoringOtherApps: true)
-        window?.makeKeyAndOrderFront(nil)
+        .padding(16).frame(width: 500)
     }
 }

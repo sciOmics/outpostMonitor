@@ -2,8 +2,9 @@
 
 # Outpost Monitor
 
-A menu bar app for macOS and Ubuntu that shows live stats for your other computers: CPU, memory,
-disks, network, temperature, NVIDIA GPUs, and disk I/O on a Synology NAS.
+A menu bar app for macOS and Ubuntu that shows live stats for your computers: CPU, memory, disks, disk
+activity, network, temperature, NVIDIA GPUs, top programs and containers. It alerts you when something is
+wrong, and keeps a history.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/panel-dark.png">
@@ -13,10 +14,16 @@ disks, network, temperature, NVIDIA GPUs, and disk I/O on a Synology NAS.
 An early version: so far it has been used on one Mac, with a handful of machines. The Ubuntu app is
 newer still, and has been tested on one computer.
 
-Nothing is installed on the machines it watches:
+Two rules guide what it does:
+
+1. **It only reads.** It never changes, restarts or stops anything on a machine.
+2. **Nothing is installed** on the machines it watches.
+
+How it reads them:
 
 - **Linux and macOS** are read over one SSH connection per machine, with your existing keys.
 - **Synology NAS** is read over SNMPv3 (SHA + AES), so SSH can stay off.
+- **This computer** can be watched too, without SSH.
 
 ## Install
 
@@ -49,12 +56,17 @@ It works like the Mac app, with these differences:
 
 ## Machines
 
-Click the gear in the panel, then **Edit machine list** (on Ubuntu, **Edit machines** in the panel's menu), or edit
-`~/.config/outpost-monitor/hosts.json`, then click **Reload**. The file is the same on macOS and Ubuntu.
+Click **Add machine…** in the panel, or the gear and then **Add machine…**. **Test connection** tries it
+without saving anything. If your computer has never connected to a server, it shows the server's key for you
+to check first.
+
+The list is kept in `~/.config/outpost-monitor/hosts.json`, which you can also edit yourself. The file is the
+same on macOS and Ubuntu:
 
     [
       { "name": "My server", "ssh": ["-p", "2222", "user@server.example.com"] },
-      { "name": "My NAS", "snmp": "192.168.1.10" }
+      { "name": "My NAS", "snmp": "192.168.1.10" },
+      { "name": "This Mac", "local": true }
     ]
 
 `ssh` holds the arguments you would give the `ssh` command. Aliases from `~/.ssh/config` work.
@@ -65,7 +77,27 @@ The key must not need a passphrase prompt, and the host must already be in `know
 1. DSM > Control Panel > Terminal & SNMP > SNMP: enable **SNMPv3 only**, with SHA
    authentication and AES privacy, and passwords used nowhere else.
 2. Allow UDP 161 in the DSM firewall from the computer that runs this app only.
-3. Enter the same details on the NAS card in the panel. They are kept in the macOS keychain, or the keyring on Ubuntu.
+3. Enter the same details in **Add machine…**, or on the NAS card in the panel. They are kept in the
+   macOS keychain, or the keyring on Ubuntu.
+
+## A closer look
+
+Click a machine in the panel to open its window. It lists the programs that use the most CPU, memory
+or GPU memory, its Docker or Podman containers, its history, and what happened.
+
+| Programs | History |
+| --- | --- |
+| <img src="docs/machine-programs.png" width="400" alt="A machine's window, with programs sorted by CPU"> | <img src="docs/machine-history.png" width="400" alt="A machine's window, with graphs of the last 24 hours"> |
+
+In Settings you can have a click expand the machine's card instead, and arrange the panel in one, two
+or three columns.
+
+A reading is saved every minute, for 30 days unless you choose otherwise, as CSV files in
+`~/Library/Application Support/Outpost Monitor/History`, or `~/.local/state/outpost-monitor/history` on Ubuntu.
+Nothing leaves your computer. **Export CSV…** saves the range you are looking at as one file, with times in
+your time zone.
+
+Only the names of programs are read, never their arguments, which can hold passwords.
 
 ## Menu bar
 
@@ -73,22 +105,30 @@ The key must not need a passphrase prompt, and the host must already be in `know
 | --- | --- | --- |
 | <img src="docs/menubar-bars.png" height="60" alt="Menu bar with bars"> | <img src="docs/menubar-lines.png" height="60" alt="Menu bar with line graphs"> | <img src="docs/menubar-numbers.png" height="60" alt="Menu bar with numbers"> |
 
-Each machine has its initial and its own graphs. Click the gear in the panel to change them:
+Each machine has its initial, or a short name you choose, and its own graphs. Click the gear in the panel to change them:
 
 <img src="docs/settings.png" width="440" alt="The Settings window, with a table of machines and a checkbox for each reading">
 
 - **Style:** bars, line graphs of the last minute, or numbers.
+- **Names:** beside or under the graphs. Type a name for a machine in the table.
 - **Color:** none, by graph (CPU blue, memory green, GPU purple, disk activity orange, disk space teal),
   or by level (green, orange from 75%, red from 90%). Click a color to pick your own.
 - **Machines:** choose what each machine shows, separately for the menu bar and the panel. Click a column
   title to change it for every machine. The arrows change the order. A dash means the machine has no
   such reading.
 
-## Offline alerts
+## Alerts
 
-You get a notification when a machine has not answered for a minute, and another when it is back.
-Machines that drop out together are announced together, and nothing is sent while your own computer has no
-network or has just woken up. Turn alerts off, or mute single machines, in Settings.
+<img src="docs/settings-alerts.png" width="440" alt="The alert settings, with limits for each machine">
+
+- **Offline:** a machine has not answered for a minute, and when it is back. Machines that drop out
+  together are announced together, and nothing is sent while your own computer has no network or has just
+  woken up.
+- **Limits:** the CPU or GPU is too hot or memory is nearly full for 3 minutes, or a disk is nearly full.
+  You can set limits for each machine. Some processors run at 95°C by design; raise or clear the limit
+  for those.
+- **Health:** a RAID volume is degraded, or a container stopped with an error, keeps restarting or is
+  unhealthy. Containers that finish normally are not reported.
 
 If notifications are not allowed for the app in System Settings, it shows alerts in the corner of the
 screen instead, and they stay until you click them. On Ubuntu they open in a small window.
@@ -101,7 +141,8 @@ screen instead, and they stay until you click them. On Ubuntu they open in a sma
 
 ## Tests
 
-    Tests/run.sh            # SNMP reader against a simulated NAS on localhost
+    Tests/run.sh            # the app's parts, and SNMP against a simulated NAS on localhost
+    Tests/collector.sh      # what the collector prints on this computer
     Tests/run.sh <folder> 18   # also saves pictures of the panel there
     linux/tests/run.sh      # the Ubuntu app; its NAS tests need snmpd (sudo apt install snmpd)
 
@@ -113,6 +154,13 @@ On Ubuntu, `linux/outpost-monitor --demo` runs the app from the repository with 
 | --- | --- |
 | `Resources/collector.sh` | Script run on Linux and macOS machines; read-only |
 | `Sources/Monitor.swift` | Connections and retries |
+| `Sources/Parser.swift` | Reads what the collector prints |
+| `Sources/Machine.swift` | A machine's window |
+| `Sources/History.swift` | Saved readings and events |
+| `Sources/Problems.swift` | Limits, RAID and container rules |
+| `Sources/AddMachine.swift`, `Sources/NewMachine.swift` | Adding and testing a machine |
+| `Sources/Windows.swift` | Opens the app's windows |
+| `.github/workflows/tests.yml` | Runs the tests on GitHub |
 | `design/make-icon.sh` | Redraws the icon from `design/icon.py` |
 | `Sources/MenuBar.swift` | Menu bar icon, and what each machine shows |
 | `Sources/Alerts.swift` | When to alert, and sending it |
@@ -127,10 +175,12 @@ On Ubuntu, `linux/outpost-monitor --demo` runs the app from the repository with 
 | `docs/make-screenshots.sh` | Remakes the macOS pictures on this page |
 | `linux/outpost_monitor/` | The Ubuntu app, in Python; it uses the same collector and machine list |
 | `linux/outpost_monitor/monitor.py` | Connections and retries |
-| `linux/outpost_monitor/alerts.py` | When to alert |
+| `linux/outpost_monitor/alerts.py`, `problems.py` | When to alert |
+| `linux/outpost_monitor/history.py` | Saved readings and events |
 | `linux/outpost_monitor/snmp.py`, `synology.py` | SNMPv3 client and NAS readings |
 | `linux/outpost_monitor/tray.py`, `icon.py` | Top bar icon |
-| `linux/outpost_monitor/panel.py`, `options.py` | The windows |
+| `linux/outpost_monitor/panel.py`, `machine.py`, `options.py` | The panel, a machine's window, and Settings |
+| `linux/outpost_monitor/addmachine.py`, `newmachine.py` | Adding and testing a machine |
 | `linux/outpost_monitor/desktop.py` | Keyring, notifications, opening at login |
 
 ## License

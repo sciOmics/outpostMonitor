@@ -18,15 +18,20 @@ final class HostMonitor: ObservableObject, Identifiable {
     private(set) var recent: [Sample] = []
     static let recentLength = 30
     var onChange: () -> Void = {}
+    var onSample: (Sample) -> Void = { _ in }
 
-    private var process: Process?
+    private var process: Process?, output: FileHandle?
     private var parser = Parser()
     private var outBuf = Data(), errText = ""
     private var generation = 0, failures = 0
     private var retry: DispatchWorkItem?
     static let historyLength = 90
 
-    init(_ config: HostConfig) { self.config = config }
+    /// - Parameter login: an SNMP login to try. Without it, the saved one is used.
+    init(_ config: HostConfig, login: SNMPCredentials? = nil) { self.config = config; self.login = login }
+    private let login: SNMPCredentials?
+    /// What ssh said when it last failed.
+    var lastError: String { errText }
 
     func start() {
         stop()
@@ -35,16 +40,17 @@ final class HostMonitor: ObservableObject, Identifiable {
         parser = Parser(); outBuf = Data(); errText = ""
         if status != .live { status = .connecting }
         if let address = config.snmp { startSNMP(address, gen); return }
-        guard let ssh = config.ssh, !ssh.isEmpty else { status = .denied("Needs \"ssh\" or \"snmp\" in hosts.json"); return }
+        let local = config.local == true
+        guard local || !(config.ssh ?? []).isEmpty else { status = .denied("Needs \"ssh\", \"snmp\" or \"local\" in hosts.json"); onChange(); return }
 
         let p = Process(), out = Pipe(), err = Pipe(), input = Pipe()
-        p.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
+        p.executableURL = URL(fileURLWithPath: local ? "/bin/sh" : "/usr/bin/ssh")
         // BatchMode and IdentityAgent=none: never prompt. ControlMaster=no: reuse a
         // shared connection if there is one, but never own it.
-        p.arguments = ["-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "-o", "StrictHostKeyChecking=yes",
+        p.arguments = local ? ["-s"] : ["-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "-o", "StrictHostKeyChecking=yes",
                        "-o", "IdentityAgent=none", "-o", "IdentitiesOnly=yes", "-o", "ControlMaster=no",
                        "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=3", "-o", "LogLevel=ERROR"]
-            + ssh.map { ($0 as NSString).expandingTildeInPath } + ["sh -s"]
+            + (config.ssh ?? []).map { ($0 as NSString).expandingTildeInPath } + ["sh -s"]
         p.standardOutput = out; p.standardError = err; p.standardInput = input
         out.fileHandleForReading.readabilityHandler = { [weak self] h in
             let d = h.availableData
@@ -65,7 +71,7 @@ final class HostMonitor: ObservableObject, Identifiable {
         }
         do {
             try p.run()
-            process = p
+            process = p; output = out.fileHandleForReading
             try? input.fileHandleForWriting.write(contentsOf: Store.collector)
             try? input.fileHandleForWriting.close()
         } catch { errText = error.localizedDescription; ended(gen) }
@@ -76,6 +82,10 @@ final class HostMonitor: ObservableObject, Identifiable {
         generation += 1
         if let p = process, p.isRunning { p.terminate() }
         process = nil
+        // Programs started by a local collector stop once nothing reads what they print.
+        output?.readabilityHandler = nil
+        try? output?.close()
+        output = nil
     }
 
     private func receive(_ d: Data, _ gen: Int) {
@@ -94,6 +104,7 @@ final class HostMonitor: ObservableObject, Identifiable {
         recent = Array((recent + [s]).suffix(Self.recentLength))
         failures = 0
         if status != .live { status = .live }
+        onSample(s)
         if let c = s.cpu { cpuHistory = Array((cpuHistory + [c]).suffix(Self.historyLength)) }
         if let io = s.ioTotal { ioHistory = Array((ioHistory + [io]).suffix(Self.historyLength)) }
         onChange()
@@ -109,11 +120,12 @@ final class HostMonitor: ObservableObject, Identifiable {
 
     private func startSNMP(_ address: String, _ gen: Int) {
         queue.async { [weak self] in
-            let creds = Store.testCredentials ?? Keychain.load(address)
+            guard let self else { return }
+            let creds = self.login ?? Store.testCredentials ?? Keychain.load(address)
             let parts = address.split(separator: ":")
             let reader = creds.map { SynologyReader(host: String(parts.first ?? ""), port: parts.count == 2 ? UInt16(parts[1]) ?? 161 : 161, credentials: $0) }
             DispatchQueue.main.async {
-                guard let self, self.generation == gen else { return }
+                guard self.generation == gen else { return }
                 if let reader { self.poll(reader, gen) } else { self.status = .needsSetup; self.onChange() }
             }
         }
@@ -194,8 +206,22 @@ final class Store: ObservableObject {
     @Published var configError: String?
     @Published var icon = NSImage()
     @Published var options = MenuBarOptions() { didSet { redrawIcon() } }
-    /// Whether the machine table in Settings is about the panel or the menu bar.
-    @Published var tableForPanel = false
+    /// What the machine table in Settings is about.
+    enum Table: String, CaseIterable, Identifiable { case menuBar = "Menu bar", panel = "Panel", alerts = "Alerts"; var id: String { rawValue } }
+    @Published var table = Table.menuBar
+    /// Machines whose cards are expanded in the panel.
+    @Published var expanded: Set<String> = []
+    /// Days of history to keep; 0 is off.
+    @Published var keepDays = UserDefaults.standard.object(forKey: "historyDays") as? Int ?? 30 { didSet { UserDefaults.standard.set(keepDays, forKey: "historyDays") } }
+    /// Nil in tests, unless they name a folder.
+    let history: HistoryStore? = testing ? testValue("OUTPOST_HISTORY").map { HistoryStore(root: URL(fileURLWithPath: $0)) }
+        : HistoryStore(root: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Outpost Monitor/History"))
+    private var pruner: Timer?
+    func showHistoryFiles() {
+        guard let h = history else { return }
+        try? FileManager.default.createDirectory(at: h.root, withIntermediateDirectories: true)
+        NSWorkspace.shared.open(h.root)
+    }
     let alerts = Alerts()
     @Published var opensAtLogin = Store.loginItemIsOn()
     private var activity: NSObjectProtocol?
@@ -219,31 +245,67 @@ final class Store: ObservableObject {
             self?.hosts.forEach { $0.stop() }
         }
         reload()
+        if !Self.testing {
+            alerts.log = { [weak self] in if let self, self.keepDays > 0 { self.history?.log($0, $1) } }
+            history?.prune(days: keepDays)
+            pruner = .scheduledTimer(withTimeInterval: 86400, repeats: true) { [weak self] _ in if let self { self.history?.prune(days: self.keepDays) } }
+        }
         // Machines still waiting for their login details are not offline.
         if !Self.testing {
-            alerts.begin { [weak self] in
+            alerts.begin({ [weak self] in
                 Dictionary((self?.hosts ?? []).filter { $0.status != .needsSetup }.map { ($0.config.name, $0.status == .live) }, uniquingKeysWith: { a, b in a && b })
-            }
+            }, { [weak self] in
+                Dictionary((self?.hosts ?? []).compactMap { h in h.status == .live ? h.sample.map { (h.config.name, $0) } : nil }, uniquingKeysWith: { a, _ in a })
+            })
         }
     }
 
     func reload() {
         hosts.forEach { $0.stop() }
-        if Self.testing, CommandLine.arguments.contains("--demo") { hosts = Demo.machines(); redrawIcon(); return }
+        if Self.testing, CommandLine.arguments.contains("--demo") { hosts = Demo.machines(); if let h = history { Demo.history(h) }; redrawIcon(); return }
         do {
             let fm = FileManager.default
-            if !fm.fileExists(atPath: Self.configURL.path), let seed = Bundle.main.url(forResource: "hosts.example", withExtension: "json") {
+            if !fm.fileExists(atPath: Self.configURL.path) {
                 try fm.createDirectory(at: Self.configURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-                try fm.copyItem(at: seed, to: Self.configURL)
+                try Data("[\n]\n".utf8).write(to: Self.configURL)
             }
             let configs = try JSONDecoder().decode([HostConfig].self, from: Data(contentsOf: Self.configURL))
-            hosts = configs.map(HostMonitor.init)
+            hosts = configs.map { HostMonitor($0) }
             configError = nil
         } catch {
             hosts = []
             configError = "Could not read hosts.json: \(error.localizedDescription)"
         }
-        for h in hosts { h.onChange = { [weak self] in self?.redrawIcon() }; h.start() }
+        for h in hosts { connect(h) }
+        redrawIcon()
+    }
+
+    private func connect(_ h: HostMonitor) {
+        h.onChange = { [weak self] in self?.redrawIcon() }
+        h.onSample = { [weak self] s in if let self, !Self.testing, self.keepDays > 0 { self.history?.add(h.config.name, s) } }
+        h.start()
+    }
+
+    /// Adds a machine at the end and connects to it. Returns what went wrong, if anything.
+    func add(_ c: HostConfig, login: SNMPCredentials?) -> String? {
+        if let login, let address = c.snmp, let e = Keychain.save(login, address) { return "Could not save the login: \(e)" }
+        do {
+            let file = Self.configURL.resolvingSymlinksInPath()
+            try MachineList.adding(Data(contentsOf: file), c).write(to: file, options: .atomic)
+        } catch { return "Could not save hosts.json: \(error.localizedDescription)" }
+        let h = HostMonitor(c)
+        hosts.append(h); connect(h); redrawIcon()
+        return nil
+    }
+
+    func remove(_ h: HostMonitor) {
+        do {
+            let file = Self.configURL.resolvingSymlinksInPath()
+            try MachineList.removing(Data(contentsOf: file), h.config.name).write(to: file, options: .atomic)
+        } catch { configError = "Could not save hosts.json: \(error.localizedDescription)"; return }
+        h.stop()
+        hosts.removeAll { $0.id == h.id }
+        if let a = h.config.snmp, !hosts.contains(where: { $0.config.snmp == a }) { Keychain.delete(a) }
         redrawIcon()
     }
 

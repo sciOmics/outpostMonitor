@@ -8,7 +8,7 @@
 # "proc <CPU in percent of one core> <memory KB> <how many> <name>".
 biggest='
   function top(v, i, n, k, best) {
-    for (n = 0; n < 5; n++) {
+    for (n = 0; n < 15; n++) {
       best = ""
       for (k in count) if (!(k in done) && v[k] > 0 && (best == "" || v[k] > v[best])) best = k
       if (best == "") break
@@ -25,7 +25,7 @@ if [ "$(uname)" = Darwin ]; then
   # top prints a new reading every 2 seconds; its first one is not a live value.
   top -l 0 -s 2 -n 0 | while read -r line; do
     case "$line" in "CPU usage:"*) ;; *) continue ;; esac
-    echo "@begin"
+    echo "@begin" || exit  # nothing is reading any more
     [ "$n" -gt 0 ] && echo "$line" | awk '{sub("%", "", $7); print "cpupct", 100 - $7}'
     echo "cores $cores"
     # Same idea as Activity Monitor's "Memory Used": apps + wired + compressed.

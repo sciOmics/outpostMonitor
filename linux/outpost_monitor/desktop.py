@@ -63,6 +63,13 @@ def save_login(address, login):
         return f"Could not save to the keyring: {e.message}"
 
 
+def delete_login(address):
+    try:
+        Secret.password_clear_sync(_SCHEMA, {"address": address}, None)
+    except GLib.Error:
+        pass  # it stays in the keyring, where only the user can read it
+
+
 class Notifier:
     """Sends notifications, and hands them to `fallback(title, body)` when the desktop will not show them."""
 

@@ -48,10 +48,29 @@ enum BarStyle: String, CaseIterable, Identifiable {
     var width: Double { switch self { case .bars: 5; case .lines: 25; case .numbers: 27 } }
 }
 
+enum NamePlace: String, CaseIterable, Identifiable {
+    case beside, under
+    var id: String { rawValue }
+    var title: String { self == .beside ? "Beside graphs" : "Under graphs" }
+}
+
+/// What clicking a machine in the panel does.
+enum ClickAction: String, CaseIterable, Identifiable {
+    case window, expand
+    var id: String { rawValue }
+    var title: String { self == .window ? "Opens its window" : "Expands its card" }
+}
+
 /// What is shown where, remembered between launches.
 struct MenuBarOptions {
     var color: BarColor { didSet { UserDefaults.standard.set(color.rawValue, forKey: "menuBarColor") } }
     var style: BarStyle { didSet { UserDefaults.standard.set(style.rawValue, forKey: "menuBarStyle") } }
+    var click: ClickAction { didSet { UserDefaults.standard.set(click.rawValue, forKey: "panelClick") } }
+    /// Columns of machines in the panel; 0 is automatic.
+    var columns: Int { didSet { UserDefaults.standard.set(columns, forKey: "panelColumns") } }
+    var place: NamePlace { didSet { UserDefaults.standard.set(place.rawValue, forKey: "menuBarNamePlace") } }
+    /// Names shown in the menu bar instead of a machine's initial.
+    var labels: [String: String] { didSet { UserDefaults.standard.set(labels, forKey: "menuBarLabels") } }
     /// Colors chosen in place of the usual ones, as "#RRGGBB".
     var colors: [String: String] { didSet { UserDefaults.standard.set(colors, forKey: "menuBarColors") } }
     /// Graphs of machines that have no choice of their own yet.
@@ -67,12 +86,21 @@ struct MenuBarOptions {
         color = d.string(forKey: "menuBarColor").flatMap(BarColor.init) ?? .mono
         style = d.string(forKey: "menuBarStyle").flatMap(BarStyle.init) ?? .bars
         usualGraphs = d.stringArray(forKey: "menuBarGraphs").map { Set($0.compactMap(Graph.init)) } ?? [.cpu, .memory, .disk]
+        click = d.string(forKey: "panelClick").flatMap(ClickAction.init) ?? .window
+        columns = min(3, max(0, d.integer(forKey: "panelColumns")))
+        place = d.string(forKey: "menuBarNamePlace").flatMap(NamePlace.init) ?? .beside
+        labels = d.dictionary(forKey: "menuBarLabels") as? [String: String] ?? [:]
         colors = d.dictionary(forKey: "menuBarColors") as? [String: String] ?? [:]
         graphs = Self.load("menuBarMachineGraphs")
         panelHidden = Self.load("panelHidden")
         hidden = Set(d.stringArray(forKey: "menuBarHidden") ?? [])
     }
 
+    static let longestLabel = 12
+    func label(_ machine: String) -> String {
+        let l = (labels[machine] ?? "").trimmingCharacters(in: .whitespaces)
+        return l.isEmpty ? String(machine.prefix(1)) : String(l.prefix(Self.longestLabel))
+    }
     func nsColor(_ s: ColorSlot) -> NSColor { colors[s.rawValue].flatMap(NSColor.init(hex:)) ?? s.usual }
     func shows(_ g: Graph, _ machine: String) -> Bool { (graphs[machine] ?? usualGraphs).contains(g) }
     mutating func set(_ g: Graph, _ machine: String, _ on: Bool) {
@@ -93,7 +121,7 @@ struct MenuBarOptions {
     }
 }
 
-/// Draws each shown machine's initial and its graphs. Faded when offline.
+/// Draws each shown machine's name and its graphs. Faded when offline.
 func menuBarIcon(_ hosts: [HostMonitor], _ options: MenuBarOptions, dark: Bool) -> NSImage {
     let cells: [(letter: String, live: Bool, bars: [(Graph, Double, [Double])])] = hosts.filter { !options.hidden.contains($0.config.name) }.map { h in
         let live = h.status == .live
@@ -103,7 +131,7 @@ func menuBarIcon(_ hosts: [HostMonitor], _ options: MenuBarOptions, dark: Bool) 
             let past = options.style == .lines && live ? h.recent.compactMap(g.value).map { min(1, max(0, $0)) } : []
             return g.value(s).map { (g, min(1, max(0, $0)), past) }
         }
-        return (String(h.config.name.prefix(1)), live, bars)
+        return (options.label(h.config.name), live, bars)
     }
     // Always leave something to click.
     guard !cells.isEmpty else {
@@ -114,14 +142,22 @@ func menuBarIcon(_ hosts: [HostMonitor], _ options: MenuBarOptions, dark: Bool) 
     let mono = options.color == .mono
     // Template images are tinted by macOS; colored ones must pick a readable text color here.
     let ink: NSColor = mono ? .black : dark ? .white : .black
-    func width(_ n: Int) -> Double { 13 + Double(n) * options.style.width }
-    let img = NSImage(size: NSSize(width: cells.reduce(0) { $0 + width($1.bars.count) }, height: 18), flipped: false) { _ in
-        var x = 0.0
-        for c in cells {
-            (c.letter as NSString).draw(at: NSPoint(x: x + 1, y: 2), withAttributes: [
-                .font: NSFont.systemFont(ofSize: 10, weight: .semibold), .foregroundColor: ink.withAlphaComponent(c.live ? 1 : 0.4)])
+    // Numbers fill the height, so there is no room for a name under them.
+    let under = options.place == .under && options.style != .numbers
+    let font = under ? NSFont.systemFont(ofSize: 7.5, weight: .semibold) : NSFont.systemFont(ofSize: 10, weight: .semibold)
+    // The last graph's gap is left out: the space between machines is the same for all.
+    let graphs = cells.map { max(0, Double($0.bars.count) * options.style.width - (options.style == .bars ? 1 : 3)) }
+    let names = cells.map { ceil(($0.letter as NSString).size(withAttributes: [.font: font]).width) }
+    let widths = zip(names, graphs).map { n, g in under ? max(n, g) : n + (g > 0 ? 2 + g : 0) }
+    let gap = 5.0, bottom = under ? 8.5 : 2.0, height = under ? 9.5 : 14.0
+    let img = NSImage(size: NSSize(width: widths.reduce(0, +) + gap * Double(cells.count), height: 18), flipped: false) { _ in
+        var x = gap / 2
+        for (i, c) in cells.enumerated() {
+            (c.letter as NSString).draw(at: NSPoint(x: under ? x + (widths[i] - names[i]) / 2 : x, y: under ? -0.25 : 2), withAttributes: [
+                .font: font, .foregroundColor: ink.withAlphaComponent(c.live ? 1 : 0.4)])
+            let start = under ? x + (widths[i] - graphs[i]) / 2 : x + names[i] + 2
             for (j, (graph, v, past)) in c.bars.enumerated() {
-                let left = x + 11 + Double(j) * options.style.width
+                let left = start + Double(j) * options.style.width
                 let color: NSColor = switch options.color {
                 case .mono: ink
                 case .graph: options.nsColor(graph.slot)
@@ -130,12 +166,12 @@ func menuBarIcon(_ hosts: [HostMonitor], _ options: MenuBarOptions, dark: Bool) 
                 let track = ink.withAlphaComponent(c.live ? 0.28 : 0.15)
                 switch options.style {
                 case .bars:
-                    let r = NSRect(x: left, y: 2, width: 4, height: 14)
+                    let r = NSRect(x: left, y: bottom, width: 4, height: height)
                     track.setFill()
                     NSBezierPath(roundedRect: r, xRadius: 1, yRadius: 1).fill()
                     if c.live { color.setFill(); NSRect(x: r.minX, y: r.minY, width: r.width, height: max(1, r.height * v)).fill() }
                 case .lines:
-                    let r = NSRect(x: left, y: 2, width: 22, height: 14)
+                    let r = NSRect(x: left, y: bottom, width: 22, height: height)
                     track.withAlphaComponent(0.12).setFill()
                     NSBezierPath(roundedRect: r, xRadius: 2, yRadius: 2).fill()
                     guard past.count > 1 else { break }
@@ -158,7 +194,7 @@ func menuBarIcon(_ hosts: [HostMonitor], _ options: MenuBarOptions, dark: Bool) 
                         .font: NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .medium), .foregroundColor: color.withAlphaComponent(faded)])
                 }
             }
-            x += width(c.bars.count)
+            x += widths[i] + gap
         }
         return true
     }

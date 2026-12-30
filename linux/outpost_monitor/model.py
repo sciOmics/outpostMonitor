@@ -8,10 +8,11 @@ from dataclasses import dataclass, field
 @dataclass
 class HostConfig:
     """Read over SSH (`ssh`: arguments for the ssh command) or, for a Synology NAS,
-    over SNMPv3 (`snmp`: address, optionally with ":port")."""
+    over SNMPv3 (`snmp`: address, optionally with ":port"). One of `ssh`, `snmp` or `local` is set."""
     name: str
     ssh: list | None = None
     snmp: str | None = None
+    local: bool | None = None  # this computer, without SSH
 
 
 @dataclass
@@ -45,9 +46,19 @@ class DiskIO:
 
 @dataclass
 class DiskArray:
-    """A RAID volume or pool. `state` is None when all is well."""
+    """A RAID volume or pool. `state` is None when all is well; a parity check is a state, but not a fault."""
     name: str
     state: str | None = None
+    fault: bool = False
+
+
+@dataclass
+class Program:
+    """Programs with the same name, added up. CPU is a share of the whole machine; for graphics memory it is None."""
+    name: str
+    cpu: float | None
+    memory: float
+    count: int = 1
 
 
 @dataclass
@@ -83,6 +94,8 @@ class Sample:
     drive_io: list = field(default_factory=list)
     arrays: list = field(default_factory=list)
     containers: list = field(default_factory=list)
+    programs: list = field(default_factory=list)
+    gpu_programs: list = field(default_factory=list)
 
     @property
     def warnings(self):
@@ -114,31 +127,48 @@ def parse_hosts(text):
     for i, e in enumerate(entries, 1):
         if not isinstance(e, dict) or not isinstance(e.get("name"), str):
             raise ValueError(f"machine {i} needs a \"name\"")
-        ssh, snmp = e.get("ssh"), e.get("snmp")
+        ssh, snmp, local = e.get("ssh"), e.get("snmp"), e.get("local")
         if ssh is not None and not (isinstance(ssh, list) and all(isinstance(a, str) for a in ssh)):
             raise ValueError(f"\"ssh\" of {e['name']} must be a list of texts")
         if snmp is not None and not isinstance(snmp, str):
             raise ValueError(f"\"snmp\" of {e['name']} must be a text")
-        hosts.append(HostConfig(e["name"], ssh, snmp))
+        if local is not None and not isinstance(local, bool):
+            raise ValueError(f"\"local\" of {e['name']} must be true or false")
+        hosts.append(HostConfig(e["name"], ssh, snmp, local))
     return hosts
 
 
 def reordered(text, names):
     """The machine list file with its entries in the order of `names`. Entries that are not
     named keep their order at the end, and settings this version does not know are kept."""
-    rest = json.loads(text)
-    if not isinstance(rest, list) or not all(isinstance(e, dict) for e in rest):
-        raise ValueError("the file must hold a list of machines")
-    done = []
+    rest, done = _entries(text), []
     for n in names:
         i = next((i for i, e in enumerate(rest) if e.get("name") == n), None)
         if i is not None:
             done.append(rest.pop(i))
+    return _text(done + rest)
 
+
+def adding(text, config):
+    return _text(_entries(text) + [{k: v for k, v in vars(config).items() if v is not None}])
+
+
+def removing(text, name):
+    return _text([e for e in _entries(text) if e.get("name") != name])
+
+
+def _entries(text):
+    entries = json.loads(text)
+    if not isinstance(entries, list) or not all(isinstance(e, dict) for e in entries):
+        raise ValueError("the file must hold a list of machines")
+    return entries
+
+
+def _text(entries):
     def dump(v):
         return json.dumps(v, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     lines = []
-    for e in done + rest:
+    for e in entries:
         keys = sorted(e, key=lambda k: "" if k == "name" else k)
         lines.append("  { " + ", ".join(f"{dump(k)}: {dump(e[k])}" for k in keys) + " }")
     return "[\n" + ",\n".join(lines) + "\n]\n"
@@ -164,7 +194,9 @@ class Parser:
         self.net_now, self.net_prev = (0.0, 0.0), None
         self.disks, self.new_disks = [], []
         self.io_now, self.io_prev = {}, {}     # drive: bytes read, bytes written, busy milliseconds
+        # Listed less often than the rest, so the last list is kept.
         self.containers, self.new_containers = [], None
+        self.programs, self.new_programs, self.gpu_programs, self.new_gpu_programs = [], [], [], []
 
     def feed(self, line):
         """Returns a Sample when `line` completes one, otherwise None."""
@@ -179,7 +211,7 @@ class Parser:
         match f[0] if f else "":
             case "@begin":
                 self.cur, self.net_now, self.new_disks, self.cpu_now = Sample(), (0.0, 0.0), [], None
-                self.io_now, self.new_containers = {}, None
+                self.io_now, self.new_containers, self.new_programs, self.new_gpu_programs = {}, None, [], []
             case "cpu":
                 # user nice system idle iowait irq softirq steal; guest time is already in user.
                 v = [num(i) for i in range(1, 9)]
@@ -208,7 +240,16 @@ class Parser:
             case "io" if len(f) >= 5:
                 self.io_now[f[1]] = (num(2), num(3), num(4))
             case "array" if len(f) >= 3:
-                cur.arrays.append(DiskArray(f[1], None if f[2] == "ok" else f[2]))
+                cur.arrays.append(DiskArray(f[1], None if f[2] == "ok" else f[2], f[2] != "ok"))
+            case "proc" if len(f) >= 5:
+                self.new_programs.append(Program(" ".join(f[4:]), num(1) / 100 / max(1, cur.cores), num(2) * 1024, int(num(3))))
+            case "gproc" if len(f) >= 3:
+                name, memory = " ".join(f[2:]), num(1) * 1048576
+                same = next((p for p in self.new_gpu_programs if p.name == name), None)
+                if same:
+                    same.memory, same.count = same.memory + memory, same.count + 1
+                else:
+                    self.new_gpu_programs.append(Program(name, None, memory))
             case "containers":
                 self.new_containers = []
             case "container" if self.new_containers is not None:
@@ -231,7 +272,9 @@ class Parser:
                 # None when they were not listed this time, or could not be.
                 if self.new_containers is not None:
                     self.containers = self.new_containers
-                cur.disks, cur.containers = self.disks, self.containers
+                if self.new_programs:
+                    self.programs, self.gpu_programs = self.new_programs, self.new_gpu_programs
+                cur.disks, cur.containers, cur.programs, cur.gpu_programs = self.disks, self.containers, self.programs, self.gpu_programs
                 return cur
         return None
 

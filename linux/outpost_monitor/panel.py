@@ -11,13 +11,15 @@ from gi.repository import Adw, Gdk, Gio, Gtk, Pango  # noqa: E402
 from .icon import rgb, rounded  # noqa: E402
 from .monitor import CONNECTING, DENIED, HISTORY, LIVE, NEEDS_SETUP, OFFLINE  # noqa: E402
 from .snmp import Credentials  # noqa: E402
-from .view import LEVELS, duration, level, percent, points, rows  # noqa: E402
+from .view import LEVELS, columns, duration, level, percent, points, rows  # noqa: E402
 
 CSS = """
 .outpost { font-size: 0.85em; }
 .outpost .name { font-size: 1.2em; font-weight: bold; }
 .outpost .drives { font-size: 0.9em; }
 .outpost.card { padding: 10px; }
+.outpost .title { padding: 2px 4px; margin: -4px -4px 0 -4px; min-height: 0; font-weight: normal; }
+.outpost .more { padding: 2px 8px; min-height: 0; }
 """
 # Not the desktop's accent color: on Ubuntu that is orange, which here means "from 75%".
 BLUE = rgb("#3584e4")
@@ -38,6 +40,17 @@ def box(*children, vertical=False, spacing=6, **properties):
     for c in children:
         b.append(c)
     return b
+
+
+def switch(names, current, chosen):
+    """Buttons of which one is on. `chosen(key)` is called when that changes."""
+    out, first = Gtk.Box(css_classes=["linked"], valign=Gtk.Align.CENTER), None
+    for key, title in names.items():
+        b = Gtk.ToggleButton(label=title, group=first, active=key == current)
+        first = first or b
+        b.connect("toggled", lambda b, k=key: b.get_active() and chosen(k))
+        out.append(b)
+    return out
 
 
 class Bar(Gtk.DrawingArea):
@@ -164,7 +177,48 @@ class FooterRow(Gtk.Box):
         self.right.set_text(right)
 
 
-ROWS = {"warning": WarningRow, "spark": SparkRow, "meter": MeterRow, "header": HeaderRow, "drives": DrivesRow, "footer": FooterRow}
+class LineRow(Gtk.Separator):
+    def __init__(self, _):
+        super().__init__(margin_top=2, margin_bottom=2)
+
+    def show(self):
+        pass
+
+
+class ListsRow(Gtk.Box):
+    """Up to five programs below each title."""
+
+    def __init__(self, titles):
+        super().__init__(spacing=14, homogeneous=True)
+        self.lists = []
+        for title in titles:
+            lines = [(label(ellipsize=Pango.EllipsizeMode.MIDDLE, hexpand=True), label("", "dim-label", "numeric", x=1.0)) for _ in range(5)]
+            self.append(box(label(title, "dim-label"), *(box(*pair, spacing=4) for pair in lines), vertical=True, spacing=2))
+            self.lists.append(lines)
+
+    def show(self, lists):
+        for lines, items in zip(self.lists, lists):
+            for i, (name, value) in enumerate(lines):
+                name.get_parent().set_visible(i < len(items))
+                texts = items[i] if i < len(items) else ("", "")
+                name.set_text(texts[0])
+                name.set_tooltip_text(texts[0])
+                value.set_text(texts[1])
+
+
+class MoreRow(Gtk.Box):
+    def __init__(self, _):
+        super().__init__()
+        self.text = label("", "dim-label", hexpand=True)
+        self.button = Gtk.Button(label="More", css_classes=["more"], tooltip_text="Open its window")
+        self.append(self.text)
+        self.append(self.button)
+
+    def show(self, text):
+        self.text.set_text(text)
+
+
+ROWS = {"line": LineRow, "lists": ListsRow, "more": MoreRow, "warning": WarningRow, "spark": SparkRow, "meter": MeterRow, "header": HeaderRow, "drives": DrivesRow, "footer": FooterRow}
 
 
 class LoginForm(Gtk.Box):
@@ -213,7 +267,11 @@ class Card(Gtk.Box):
         self.dot = Gtk.DrawingArea(content_width=8, content_height=8, valign=Gtk.Align.CENTER)
         self.dot.set_draw_func(self._draw_dot)
         self.uptime = label("", "dim-label", "numeric", x=1.0, hexpand=True)
-        self.append(box(self.dot, label(host.config.name, "name", ellipsize=Pango.EllipsizeMode.END), self.uptime))
+        self.arrow = Gtk.Image(pixel_size=12, css_classes=["dim-label"])
+        title = Gtk.Button(child=box(self.dot, label(host.config.name, "name", ellipsize=Pango.EllipsizeMode.END), self.uptime, self.arrow),
+                           css_classes=["flat", "title"], tooltip_text="Show programs, containers and history")
+        title.connect("clicked", self._clicked)
+        self.append(title)
         self.body, self.lines, self.layout = None, [], None
 
     def _draw_dot(self, _, c, w, h):
@@ -221,18 +279,33 @@ class Card(Gtk.Box):
         c.set_source_rgb(*rgb(DOTS[self.host.status]))
         c.fill()
 
+    @property
+    def expanded(self):
+        return self.app.store.settings["panelClick"] == "expand" and self.host.config.name in self.app.expanded
+
+    def _clicked(self, _):
+        if self.app.store.settings["panelClick"] == "expand":
+            self.app.expanded ^= {self.host.config.name}
+            self.refresh()
+        else:
+            self.app.show_machine(self.host.config.name)
+
     def refresh(self):
         """Shows the latest reading."""
         h = self.host
+        self.arrow.set_from_icon_name("go-next-symbolic" if self.app.store.settings["panelClick"] != "expand" else "go-up-symbolic" if self.expanded else "go-down-symbolic")
         self.dot.queue_draw()
         self.uptime.set_text(f"up {duration(h.sample.uptime)}" if h.status == LIVE else "")
-        specs = rows(h, self.app.store.settings) if h.status == LIVE else []
+        specs = rows(h, self.app.store.settings, self.expanded) if h.status == LIVE else []
         layout = (h.status, h.message, [s[:2] for s in specs])
         if layout != self.layout:
             self.layout = layout
             if self.body:
                 self.remove(self.body)
             self.lines = [ROWS[s[0]](s[1]) for s in specs]
+            for w in self.lines:
+                if isinstance(w, MoreRow):
+                    w.button.connect("clicked", lambda _: self.app.show_machine(h.config.name))
             self.body = box(*(self.lines or self._problem()), vertical=True)
             self.append(self.body)
         for w, s in zip(self.lines, specs):
@@ -261,7 +334,7 @@ class Panel(Adw.ApplicationWindow):
         header = Adw.HeaderBar()
         options = Gtk.Button(icon_name="preferences-system-symbolic", tooltip_text="Settings", action_name="app.options")
         menu = Gio.Menu()
-        for text, action in (("Edit machines", "app.edit"), ("Reload", "app.reload"), ("Quit", "app.quit")):
+        for text, action in (("Add machine…", "app.add"), ("Edit machine list", "app.edit"), ("Reload", "app.reload"), ("Quit", "app.quit")):
             menu.append(text, action)
         header.pack_start(options)
         header.pack_end(Gtk.MenuButton(icon_name="open-menu-symbolic", menu_model=menu, tooltip_text="Menu", primary=True))
@@ -269,7 +342,9 @@ class Panel(Adw.ApplicationWindow):
                              "dim-label", x=0.5, wrap=True, visible=False, justify=Gtk.Justification.CENTER)
         self.error = label("", "error", wrap=True, visible=False)
         self.columns = box(spacing=8)
-        self.content = box(self.no_tray, self.error, self.columns, vertical=True, spacing=8, margin_top=4, margin_bottom=10, margin_start=10, margin_end=10)
+        add = Gtk.Button(label="Add machine…", halign=Gtk.Align.CENTER, action_name="app.add")
+        self.empty = box(label("No machines yet", "dim-label", x=0.5), add, vertical=True, spacing=8, margin_top=24, margin_bottom=24, width_request=300)
+        self.content = box(self.no_tray, self.error, self.empty, self.columns, vertical=True, spacing=8, margin_top=4, margin_bottom=10, margin_start=10, margin_end=10)
         self.scroller = Gtk.ScrolledWindow(child=self.content, hscrollbar_policy=Gtk.PolicyType.NEVER, propagate_natural_height=True)
         view = Adw.ToolbarView(content=self.scroller)
         view.add_top_bar(header)
@@ -283,8 +358,8 @@ class Panel(Adw.ApplicationWindow):
         store = self.app.store
         self.error.set_text(store.error or "")
         self.error.set_visible(bool(store.error))
-        # Two columns from four machines up, so the panel fits a laptop screen.
-        n = 2 if len(store.hosts) > 3 else 1
+        self.empty.set_visible(not store.hosts and not store.error)
+        n = columns(len(store.hosts), store.settings) if store.hosts else 0
         stacks = [box(vertical=True, spacing=8, width_request=400, hexpand=True) for _ in range(n)]
         for s in stacks:
             self.columns.append(s)

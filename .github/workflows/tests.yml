@@ -1,0 +1,31 @@
+name: Tests
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  mac:
+    name: Build and test on macOS
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: xcrun swiftc --version
+      - run: ./build.sh
+      - run: Tests/run.sh
+      - name: Read this Mac
+        run: Tests/collector.sh
+  linux:
+    name: Collector on Ubuntu
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - run: shellcheck -s sh -S warning Resources/collector.sh && shellcheck Tests/collector.sh
+      - run: Tests/collector.sh

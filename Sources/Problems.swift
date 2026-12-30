@@ -76,7 +76,11 @@ struct ProblemTracker {
 struct ContainerWatch {
     private var ran: Set<String> = []
     mutating func conditions(_ list: [Container]) -> [Condition] {
-        for c in list where c.state == "running" { ran.insert(c.name) }
+        for c in list {
+            if c.state == "running" { ran.insert(c.name) }
+            // A job that is done, or a container stopped in an orderly way.
+            if c.state == "exited", c.status.hasPrefix("Exited (0)") { ran.remove(c.name) }
+        }
         ran.formIntersection(list.map(\.name))  // removed on purpose
         return list.compactMap { c in
             let what = c.trouble ?? (c.state != "running" && ran.contains(c.name) ? "stopped" : nil)

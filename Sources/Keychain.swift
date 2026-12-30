@@ -13,6 +13,7 @@ enum Keychain {
         guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess, let d = out as? Data else { return nil }
         return try? JSONDecoder().decode(SNMPCredentials.self, from: d)
     }
+    static func delete(_ account: String) { SecItemDelete(query(account) as CFDictionary) }
     static func save(_ c: SNMPCredentials, _ account: String) -> String? {
         SecItemDelete(query(account) as CFDictionary)
         var q = query(account)

@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""When to announce a machine as offline or back. Mirrors Alerts.swift."""
+"""When to announce that a machine is offline or has a problem. Mirrors Alerts.swift."""
 from dataclasses import dataclass
+
+from . import problems
 
 GRACE = 60  # long enough to ignore a dropped connection or a quick restart of the network
 INTERVAL = 5
@@ -58,19 +60,37 @@ def sentence(names, what):
 
 
 class Alerts:
-    def __init__(self, settings, statuses, online, clock, send):
-        """`statuses()` gives machine name -> answering; `send(title, body)` shows an alert."""
-        self.settings, self.statuses, self.online, self.clock, self.send = settings, statuses, online, clock, send
-        self.tracker = OfflineTracker()
+    def __init__(self, settings, statuses, samples, online, clock, send, log=lambda machine, text: None):
+        """`statuses()` gives machine name -> answering, `samples()` the latest reading of those that are.
+        `send(title, body)` shows an alert. `log` gets every event, also when no alert is sent for it."""
+        self.settings, self.statuses, self.samples, self.online, self.clock = settings, statuses, samples, online, clock
+        self.send, self.log = send, log
+        self.tracker, self.problems, self.watches = OfflineTracker(), problems.ProblemTracker(), {}
 
     def tick(self):
-        muted = self.settings["offlineAlertsMuted"]
-        watched = {n: v for n, v in self.statuses().items() if n not in muted} if self.settings["offlineAlerts"] else {}
-        down, back = self.tracker.tick(self.clock(), watched, self.online())
-        if down:
-            self.send(sentence(down, "offline"), "No answer for over a minute.")
-        if back:
-            self.send(sentence(back, "back online"), "")
+        now, on = self.clock(), self.settings["offlineAlerts"]
+        down, back = self.tracker.tick(now, self.statuses(), self.online())
+        for names, what, detail in (down, "offline", "No answer for over a minute."), (back, "back online", ""):
+            for n in names:
+                self.log(n, what.capitalize())
+            names = [n for n in names if n not in self.settings["offlineAlertsMuted"]]
+            if on and names:
+                self.send(sentence(names, what), detail)
+
+        events = self.problems.tick(now, {n: problems.conditions(
+            s, lambda limit, n=n: self.settings.limit(limit, n), n not in self.settings["healthAlertsMuted"],
+            self.watches.setdefault(n, problems.ContainerWatch())) for n, s in self.samples().items()})
+        together = {}
+        for e in events:
+            self.log(e.machine, e.text)
+            together.setdefault(e.machine, []).append(e)
+        # Several at once, for example when Docker stops, are one alert for each machine.
+        for machine, es in together.items() if on else ():
+            if len(es) == 1:
+                self.send(es[0].title, es[0].detail)
+            else:
+                more = [f"and {len(es) - 4} more"] if len(es) > 4 else []
+                self.send(f"{machine}: {len(es)} changes", "\n".join([e.text for e in es[:4]] + more))
 
     def send_test(self):
-        self.send("This is a test alert", "Offline machines are announced like this.")
+        self.send("This is a test alert", "Problems are announced like this.")

@@ -3,6 +3,8 @@
 import json
 import os
 import sys
+import tempfile
+import threading
 import time
 
 import gi
@@ -12,7 +14,10 @@ gi.require_version("Adw", "1")
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk  # noqa: E402
 
 from . import APP_ID, alerts, icon  # noqa: E402
-from .desktop import Loop, Notifier, OpenAtLogin, load_login, on_wake, save_login  # noqa: E402
+from .addmachine import AddMachine  # noqa: E402
+from .desktop import Loop, Notifier, OpenAtLogin, delete_login, load_login, on_wake, save_login  # noqa: E402
+from .history import DAY, HistoryStore  # noqa: E402
+from .machine import MachineWindow  # noqa: E402
 from .options import Options  # noqa: E402
 from .panel import CSS, AlertWindow, Panel  # noqa: E402
 from .snmp import Credentials  # noqa: E402
@@ -35,7 +40,8 @@ class App(Adw.Application):
         super().__init__(application_id=APP_ID, flags=flags)
         self.snapshot, self.demo = snapshot, demo
         self.loop, self.save_login, self.at_login = Loop(), save_login, OpenAtLogin(program)
-        self.panel = self.tray = self.store = self.alert_window = self.options = None
+        self.panel = self.tray = self.store = self.alert_window = self.options = self.adding = None
+        self.machines, self.expanded = {}, set()  # open windows by machine name, and expanded cards
         self.redraw_waiting = self.want_panel = False
         self.has_tray = None  # not known yet
 
@@ -44,7 +50,7 @@ class App(Adw.Application):
         css = Gtk.CssProvider()
         css.load_from_string(CSS)
         Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
-        for name, f in (("options", self.show_options), ("edit", self.edit), ("reload", self.reload), ("quit", self.leave)):
+        for name, f in (("options", self.show_options), ("add", self.show_add), ("edit", self.edit), ("reload", self.reload), ("quit", self.leave)):
             action = Gio.SimpleAction.new(name, None)
             action.connect("activate", lambda *_, f=f: f())
             self.add_action(action)
@@ -56,13 +62,20 @@ class App(Adw.Application):
             login = os.environ.get("OUTPOST_SNMP")
             testing = {"hosts_path": os.environ.get("OUTPOST_CONFIG"), "folder": self.snapshot[0]}
             credentials = (lambda address: Credentials(**json.loads(login))) if login else load_login
-        self.store = Store(self.loop, credentials if self.snapshot else load_login, self.changed, **testing)
-        self.alerts = alerts.Alerts(self.store.settings, self.store.statuses, Gio.NetworkMonitor.get_default().get_network_available,
-                                    lambda: time.clock_gettime(time.CLOCK_BOOTTIME), self.notifier.send)
+        history = HistoryStore(os.path.join(GLib.get_user_state_dir(), "outpost-monitor", "history"))
+        if self.demo:
+            self.demo_folder = tempfile.TemporaryDirectory(prefix="outpost-demo-")
+            history = HistoryStore(self.demo_folder.name)
+        elif self.snapshot:
+            history = None
+        self.store = Store(self.loop, credentials if self.snapshot else load_login, self.changed, history=history, **testing)
+        self.alerts = alerts.Alerts(self.store.settings, self.store.statuses, self.store.samples, Gio.NetworkMonitor.get_default().get_network_available,
+                                    lambda: time.clock_gettime(time.CLOCK_BOOTTIME), self.notifier.send, self.store.log)
         self.hold()
         if self.demo:
-            from .demo import machines
-            self.store.hosts = machines()
+            from . import demo
+            demo.history(history)
+            self.store.hosts = demo.machines()
         else:
             self.store.reload()
         if self.snapshot:
@@ -72,6 +85,11 @@ class App(Adw.Application):
         self.changed(None)
         GLib.timeout_add_seconds(alerts.INTERVAL, lambda: self.alerts.tick() or True)
         self.wake = on_wake(self.store.reconnect)
+        self.prune()
+        GLib.timeout_add_seconds(DAY, lambda: self.prune() or True)
+
+    def prune(self):
+        self.store.history.prune(self.store.settings["historyDays"])
 
     def do_command_line(self, line):
         args = line.get_arguments()[1:]
@@ -126,6 +144,9 @@ class App(Adw.Application):
             self.panel.refresh(host)
         if self.options and self.options.get_visible():
             self.options.refresh()
+        for name, w in self.machines.items():
+            if host is None or name == host.config.name:
+                w.refresh()
         # Machines report one after another; draw the icon once for all of them.
         if self.tray and not self.redraw_waiting:
             self.redraw_waiting = True
@@ -144,6 +165,29 @@ class App(Adw.Application):
         self.options = Options(self, self.panel)
         self.options.present()
 
+    def show_machine(self, name):
+        if name not in self.machines:
+            self.machines[name] = MachineWindow(self, name)
+        self.machines[name].present()
+
+    def machine_closed(self, name):
+        self.machines.pop(name, None)
+
+    def show_add(self):
+        if not (self.adding and self.adding.get_visible()):
+            self.show_panel()
+            self.adding = AddMachine(self, self.options if self.options and self.options.get_visible() else self.panel)
+        self.adding.present()
+
+    def remove(self, host):
+        address = self.store.remove(host)
+        if address:
+            threading.Thread(target=delete_login, args=(address,), daemon=True).start()
+
+    def show_history_files(self):
+        os.makedirs(self.store.history.root, exist_ok=True)
+        Gtk.FileLauncher.new(Gio.File.new_for_path(self.store.history.root)).launch(self.options, None, None)
+
     def reload(self):
         self.store.reload()
 
@@ -155,7 +199,7 @@ class App(Adw.Application):
             editor.launch([Gio.File.new_for_path(self.store.hosts_path)], self.panel.get_display().get_app_launch_context())
         except GLib.Error as e:
             self.store.error = f"Could not open {self.store.hosts_path}: {e.message}"
-            self.panel.rebuild()
+            self.changed(None)
 
     # Pictures
 
