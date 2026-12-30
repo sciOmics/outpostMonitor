@@ -6,7 +6,7 @@ import cairo
 
 from . import resource
 from .monitor import RECENT
-from .view import GRAPHS, LEVELS, STYLES, level, percent, points
+from .view import GRAPHS, STYLES, color, level, percent, points
 
 HEIGHT = 18
 INK = (1.0, 1.0, 1.0)  # GNOME's top bar is dark in both light and dark style
@@ -36,13 +36,14 @@ def _text(c, text, x, baseline, size, color, alpha, bold=False, room=None):
     c.show_text(text)
 
 
-def draw(c, cells, style, coloring):
+def draw(c, cells, style, settings):
+    coloring = settings["menuBarColor"]
     each, x = STYLES[style][1], 0
     for letter, live, bars in cells:
         _text(c, letter, x + 1, 13, 11, INK, 1 if live else 0.4, bold=True, room=9)
         for j, (graph, v, past) in enumerate(bars):
             left = x + 11 + j * each
-            color = INK if coloring == "mono" else rgb(GRAPHS[graph][2] if coloring == "graph" else LEVELS[level(v)])
+            paint = INK if coloring == "mono" else rgb(color(graph if coloring == "graph" else level(v), settings))
             if style == "bars":
                 rounded(c, left, 2, 4, 14, 1)
                 c.set_source_rgba(*INK, 0.28 if live else 0.15)
@@ -50,7 +51,7 @@ def draw(c, cells, style, coloring):
                 if live:
                     h = max(1, 14 * v)
                     c.rectangle(left, 16 - h, 4, h)
-                    c.set_source_rgb(*color)
+                    c.set_source_rgb(*paint)
                     c.fill()
             elif style == "lines":
                 rounded(c, left, 2, 22, 14, 2)
@@ -60,17 +61,17 @@ def draw(c, cells, style, coloring):
                     line = [(left + px, 2 + py) for px, py in points(past, 1, RECENT, 22, 14, 0.5)]
                     for p in line:
                         c.line_to(*p)
-                    c.set_source_rgb(*color)
+                    c.set_source_rgb(*paint)
                     c.set_line_width(1)
                     c.stroke_preserve()
                     c.line_to(line[-1][0], 16)
                     c.line_to(line[0][0], 16)
-                    c.set_source_rgba(*color, 0.35)
+                    c.set_source_rgba(*paint, 0.35)
                     c.fill()
             else:
                 faded = 1 if live else 0.4
                 _text(c, GRAPHS[graph][1], left, 7, 6.5, INK, 0.7 * faded)
-                _text(c, percent(v) if live else "–", left, 16, 10, color, faded)
+                _text(c, percent(v) if live else "–", left, 16, 10, paint, faded)
         x += 13 + len(bars) * each
 
 
@@ -84,5 +85,5 @@ def svg(cells, settings):
     # The tray squeezes anything narrower than this into a square.
     with cairo.SVGSurface(out, max(width, HEIGHT * 1.5), HEIGHT) as surface:
         surface.set_document_unit(cairo.SVGUnit.PX)
-        draw(cairo.Context(surface), cells, style, settings["menuBarColor"])
+        draw(cairo.Context(surface), cells, style, settings)
     return out.getvalue()

@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """What the panel and the top bar show, as plain data. Mirrors HostCard in App.swift and MenuBar.swift."""
 import math
+import re
 
 from .monitor import LIVE
 
@@ -11,7 +12,7 @@ GRAPHS = {  # key: title, short name, color
 PARTS = {**{k: g[:2] for k, g in GRAPHS.items()}, "network": ("Network and load", "NET")}
 STYLES = {"bars": ("Bars", 5), "lines": ("Lines", 25), "numbers": ("Numbers", 27)}  # title, width of each graph
 COLORS = {"mono": "None", "graph": "By graph", "load": "By level"}
-LEVELS = {"ok": "#33d17a", "warm": "#ff7800", "hot": "#ed333b"}
+LEVELS = {"normal": "#33d17a", "high": "#ff7800", "critical": "#ed333b"}
 
 
 def bytes_text(v):
@@ -34,7 +35,18 @@ def duration(seconds):
 
 
 def level(v):
-    return "hot" if v >= 0.9 else "warm" if v >= 0.75 else "ok"
+    return "critical" if v >= 0.9 else "high" if v >= 0.75 else "normal"
+
+
+def usual_color(slot):
+    """`slot` is a graph or a level."""
+    return LEVELS[slot] if slot in LEVELS else GRAPHS[slot][2]
+
+
+def color(slot, settings):
+    """The color chosen in Settings for the top bar, or the usual one."""
+    own = settings["menuBarColors"].get(slot)
+    return own if isinstance(own, str) and re.fullmatch("#[0-9A-Fa-f]{6}", own) else usual_color(slot)
 
 
 def rows(host, settings):

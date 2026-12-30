@@ -57,8 +57,8 @@ class Bar(Gtk.DrawingArea):
         c.fill()
         if self.value > 0:
             rounded(c, 0, 0, max(1, w * self.value), h, h / 2)
-            state = level(self.value) if self.warns else "ok"
-            c.set_source_rgb(*(BLUE if state == "ok" else rgb(LEVELS[state])))
+            state = level(self.value) if self.warns else "normal"
+            c.set_source_rgb(*(BLUE if state == "normal" else rgb(LEVELS[state])))
             c.fill()
 
 
@@ -259,7 +259,7 @@ class Panel(Adw.ApplicationWindow):
         super().__init__(application=app, title="Outpost Monitor", hide_on_close=True, resizable=False)
         self.app, self.cards = app, {}
         header = Adw.HeaderBar()
-        options = Gtk.Button(icon_name="preferences-system-symbolic", tooltip_text="Options", action_name="app.options")
+        options = Gtk.Button(icon_name="preferences-system-symbolic", tooltip_text="Settings", action_name="app.options")
         menu = Gio.Menu()
         for text, action in (("Edit machines", "app.edit"), ("Reload", "app.reload"), ("Quit", "app.quit")):
             menu.append(text, action)

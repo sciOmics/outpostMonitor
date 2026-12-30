@@ -3,7 +3,7 @@
 import re
 import time
 
-from .model import Disk, DiskIO, Sample
+from .model import Disk, DiskArray, DiskIO, Sample, natural
 from .snmp import Client
 
 UCD, SYNO = "1.3.6.1.4.1.2021", "1.3.6.1.4.1.6574"
@@ -46,9 +46,15 @@ def volume_name(s):
     return f"Volume {m[1]}" if m else s
 
 
-def natural(s):
-    """Sort key that puts sata2 before sata10."""
-    return [(0, int(p), "") if p.isdigit() else (1, 0, p.casefold()) for p in re.split(r"(\d+)", s) if p]
+def name_volumes(io, raid):
+    """Some models call their volumes "dm-1" or "md3". Both tables list the volumes in the same
+    order, so those are matched by position, unless the numbers of volumes differ."""
+    out = {i: volume_name(n) for i, n in io.items()}
+    unnamed = sorted(i for i, n in out.items() if not n.startswith("Volume "))
+    left = [n for _, n in sorted(raid.items()) if n.startswith("Volume ") and n not in out.values()]
+    if len(unnamed) == len(left):
+        out.update(zip(unnamed, left))
+    return out
 
 
 def _numbers(column):
@@ -65,7 +71,7 @@ class SynologyReader:
         self.cpu, self.net, self.volume_rates, self.drive_rates = (RateGroup() for _ in range(4))
         self.refresh_at = 0.0
         self.cores, self.ports, self.volume_names, self.drive_names = 0, {}, {}, {}
-        self.volumes, self.warnings = [], []
+        self.volumes, self.arrays = [], []
 
     def poll(self):
         if time.monotonic() >= self.refresh_at:
@@ -87,7 +93,7 @@ class SynologyReader:
         s.load = "  ".join(f"{n(f'{UCD}.10.1.5.{i}') / 100:.2f}" for i in (1, 2, 3))
         s.uptime = n(UPTIME) / 100
         s.temp = v[SYNO + ".1.2.0"] if isinstance(v.get(SYNO + ".1.2.0"), float) else None
-        s.disks, s.warnings = self.volumes, self.warnings
+        s.disks, s.arrays = self.volumes, self.arrays
 
         rx, tx = _numbers(self.client.column(IFX + ".6")), _numbers(self.client.column(IFX + ".10"))
         rates = self.net.update({name: [rx.get(i, 0.0), tx.get(i, 0.0)] for i, name in self.ports.items()}, time.monotonic())
@@ -116,14 +122,13 @@ class SynologyReader:
         # Physical ports only; bonds and bridges count twice.
         self.ports = {i: n for i, n in _texts(c(IFX + ".1")).items() if n.startswith("eth")}
         self.drive_names = {i: n for i, n in _texts(c(DRIVE_IO + ".2")).items() if not n.startswith(NOT_DRIVES)}
-        self.volume_names = {i: volume_name(n) for i, n in _texts(c(VOLUME_IO + ".2")).items()}
         raid = SYNO + ".3.1.1"
         names, status = _texts(c(raid + ".2")), _numbers(c(raid + ".3"))
         free, total = _numbers(c(raid + ".4")), _numbers(c(raid + ".5"))
-        self.volumes, self.warnings = [], []
+        self.volume_names = name_volumes(_texts(c(VOLUME_IO + ".2")), names)
+        self.volumes, self.arrays = [], []
         for i, name in sorted(names.items()):
             state = int(status.get(i, 1))
-            if state != 1:
-                self.warnings.append(f"{name}: {RAID_STATES.get(state, f'status {state}')}")
+            self.arrays.append(DiskArray(name, None if state == 1 else RAID_STATES.get(state, f"status {state}")))
             if name.startswith("Volume") and total.get(i, 0) > 0 and i in free:
                 self.volumes.append(Disk(name, total[i], total[i] - free[i], free[i]))

@@ -12,9 +12,7 @@ enum Graph: String, CaseIterable, Identifiable {
     var short: String {
         switch self { case .cpu: "CPU"; case .memory: "MEM"; case .gpu: "GPU"; case .disk: "I/O"; case .space: "DSK" }
     }
-    var color: NSColor {
-        switch self { case .cpu: .systemBlue; case .memory: .systemGreen; case .gpu: .systemPurple; case .disk: .systemOrange; case .space: .systemTeal }
-    }
+    var slot: ColorSlot { ColorSlot(rawValue: rawValue)! }
     /// Nil when the machine has no such reading, for example no GPU.
     func value(_ s: Sample) -> Double? {
         switch self {
@@ -54,6 +52,8 @@ enum BarStyle: String, CaseIterable, Identifiable {
 struct MenuBarOptions {
     var color: BarColor { didSet { UserDefaults.standard.set(color.rawValue, forKey: "menuBarColor") } }
     var style: BarStyle { didSet { UserDefaults.standard.set(style.rawValue, forKey: "menuBarStyle") } }
+    /// Colors chosen in place of the usual ones, as "#RRGGBB".
+    var colors: [String: String] { didSet { UserDefaults.standard.set(colors, forKey: "menuBarColors") } }
     /// Graphs of machines that have no choice of their own yet.
     let usualGraphs: Set<Graph>
     var graphs: [String: Set<Graph>] { didSet { Self.save(graphs, "menuBarMachineGraphs") } }
@@ -67,11 +67,13 @@ struct MenuBarOptions {
         color = d.string(forKey: "menuBarColor").flatMap(BarColor.init) ?? .mono
         style = d.string(forKey: "menuBarStyle").flatMap(BarStyle.init) ?? .bars
         usualGraphs = d.stringArray(forKey: "menuBarGraphs").map { Set($0.compactMap(Graph.init)) } ?? [.cpu, .memory, .disk]
+        colors = d.dictionary(forKey: "menuBarColors") as? [String: String] ?? [:]
         graphs = Self.load("menuBarMachineGraphs")
         panelHidden = Self.load("panelHidden")
         hidden = Set(d.stringArray(forKey: "menuBarHidden") ?? [])
     }
 
+    func nsColor(_ s: ColorSlot) -> NSColor { colors[s.rawValue].flatMap(NSColor.init(hex:)) ?? s.usual }
     func shows(_ g: Graph, _ machine: String) -> Bool { (graphs[machine] ?? usualGraphs).contains(g) }
     mutating func set(_ g: Graph, _ machine: String, _ on: Bool) {
         var now = graphs[machine] ?? usualGraphs
@@ -122,8 +124,8 @@ func menuBarIcon(_ hosts: [HostMonitor], _ options: MenuBarOptions, dark: Bool) 
                 let left = x + 11 + Double(j) * options.style.width
                 let color: NSColor = switch options.color {
                 case .mono: ink
-                case .graph: graph.color
-                case .load: v >= 0.9 ? .systemRed : v >= 0.75 ? .systemOrange : .systemGreen
+                case .graph: options.nsColor(graph.slot)
+                case .load: options.nsColor(.level(v))
                 }
                 let track = ink.withAlphaComponent(c.live ? 0.28 : 0.15)
                 switch options.style {
@@ -168,128 +170,4 @@ func menuBarIcon(_ hosts: [HostMonitor], _ options: MenuBarOptions, dark: Bool) 
 func menuBarIsDark() -> Bool {
     let bar = NSApp.windows.first { $0.className.contains("StatusBar") }
     return (bar?.contentView?.effectiveAppearance ?? NSApp.effectiveAppearance).bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-}
-
-struct OptionsView: View {
-    @ObservedObject var store: Store
-    @ObservedObject var alerts: Alerts
-
-    private func has<T>(_ path: WritableKeyPath<MenuBarOptions, Set<T>>, _ v: T, inverted: Bool = false) -> Binding<Bool> {
-        Binding(get: { store.options[keyPath: path].contains(v) != inverted },
-                set: { on in if on != inverted { store.options[keyPath: path].insert(v) } else { store.options[keyPath: path].remove(v) } })
-    }
-    /// A column title that switches the whole column on, or off when it is all on.
-    private func title(_ short: String, _ help: String, color: Color? = nil, _ boxes: [Binding<Bool>]) -> some View {
-        Button {
-            let on = !boxes.allSatisfy(\.wrappedValue)
-            boxes.forEach { $0.wrappedValue = on }
-        } label: {
-            HStack(spacing: 2) {
-                if let color { Circle().fill(color).frame(width: 5, height: 5) }
-                Text(short).fixedSize()
-            }.frame(minWidth: 28)
-        }.buttonStyle(.plain).help("\(help): click to change it for every machine").accessibilityLabel("\(help), every machine")
-    }
-    /// Names of machines with a reading, and of those not heard from yet.
-    private func having(_ test: (Sample) -> Bool) -> [String] {
-        store.hosts.filter { $0.sample.map(test) ?? true }.map(\.config.name)
-    }
-    /// In place of a checkbox for a reading the machine does not have.
-    private func missing(_ title: String, _ n: String) -> some View {
-        Text("–").foregroundStyle(.tertiary).help("\(n) has no reading for this").accessibilityLabel("\(title): \(n) has no reading for this")
-    }
-    private func bar(_ g: Graph, _ n: String) -> Binding<Bool> {
-        Binding(get: { store.options.shows(g, n) }, set: { store.options.set(g, n, $0) })
-    }
-    private func part(_ i: PanelItem, _ n: String) -> Binding<Bool> {
-        Binding(get: { store.options.shows(i, n) }, set: { store.options.set(i, n, $0) })
-    }
-    private func alert(_ n: String) -> Binding<Bool> {
-        Binding(get: { !alerts.muted.contains(n) }, set: { on in if on { alerts.muted.remove(n) } else { alerts.muted.insert(n) } })
-    }
-
-    /// Listed in menu bar order: the top one is leftmost.
-    private var machines: some View {
-        let names = store.hosts.map(\.config.name)
-        return Grid(alignment: .center, horizontalSpacing: 5, verticalSpacing: 4) {
-            GridRow {
-                Text("Left to right").fixedSize().gridColumnAlignment(.leading)
-                if store.optionsForPanel {
-                    ForEach(PanelItem.allCases) { i in title(i.short, i.title, having(i.available).map { part(i, $0) }) }
-                } else {
-                    title("Show", "Show in the menu bar", names.map { has(\.hidden, $0, inverted: true) })
-                    ForEach(Graph.allCases) { g in
-                        title(g.short, g.title, color: store.options.color == .graph ? Color(nsColor: g.color) : nil, having { g.value($0) != nil }.map { bar(g, $0) })
-                    }
-                }
-                title("Alert", "Offline alerts", names.map(alert)).disabled(!alerts.enabled)
-                Text("Order")
-            }.foregroundStyle(.secondary).font(.system(size: 10))
-            ForEach(store.hosts) { h in
-                let n = h.config.name
-                GridRow {
-                    Text(n).lineLimit(1).truncationMode(.tail).frame(width: 70, alignment: .leading).help(n)
-                    if store.optionsForPanel {
-                        ForEach(PanelItem.allCases) { i in
-                            if let s = h.sample, !i.available(s) { missing(i.title, n) } else {
-                                Toggle("\(i.title) of \(n) in the panel", isOn: part(i, n))
-                            }
-                        }
-                    } else {
-                        let shown = has(\.hidden, n, inverted: true)
-                        Toggle("Show \(n) in the menu bar", isOn: shown)
-                        ForEach(Graph.allCases) { g in
-                            if let s = h.sample, g.value(s) == nil { missing(g.title, n) } else {
-                                Toggle("\(g.title) of \(n) in the menu bar", isOn: bar(g, n)).disabled(!shown.wrappedValue)
-                            }
-                        }
-                    }
-                    Toggle("Alert me about \(n)", isOn: alert(n)).disabled(!alerts.enabled)
-                    HStack(spacing: 2) {
-                        Button { store.move(h, by: -1) } label: { Image(systemName: "chevron.up") }
-                            .disabled(h.id == store.hosts.first?.id).accessibilityLabel("Move \(n) left").help("Move left in the menu bar")
-                        Button { store.move(h, by: 1) } label: { Image(systemName: "chevron.down") }
-                            .disabled(h.id == store.hosts.last?.id).accessibilityLabel("Move \(n) right").help("Move right in the menu bar")
-                    }.buttonStyle(.borderless)
-                }.labelsHidden()
-            }
-        }
-    }
-
-    var body: some View {
-        Grid(alignment: .topLeading, horizontalSpacing: 12, verticalSpacing: 8) {
-            GridRow {
-                Text("Style").foregroundStyle(.secondary)
-                Picker("Style", selection: $store.options.style) { ForEach(BarStyle.allCases) { Text($0.title).tag($0) } }
-                    .pickerStyle(.segmented).labelsHidden().fixedSize()
-            }
-            GridRow {
-                Text("Color").foregroundStyle(.secondary)
-                Picker("Color", selection: $store.options.color) { ForEach(BarColor.allCases) { Text($0.title).tag($0) } }
-                    .pickerStyle(.segmented).labelsHidden().fixedSize()
-            }
-            GridRow {
-                Text("Alerts").foregroundStyle(.secondary)
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack {
-                        Toggle("Notify me when a machine goes offline", isOn: $alerts.enabled).fixedSize()
-                        Button("Test") { alerts.sendTest() }.disabled(!alerts.enabled)
-                    }
-                    if alerts.enabled && alerts.blocked {
-                        Text("Notifications are off for this app, so alerts stay in the corner of the screen until clicked. To change that: System Settings > Notifications.")
-                            .foregroundStyle(.secondary).frame(width: 290, alignment: .leading).fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-            }
-            GridRow {
-                Text("Machines").foregroundStyle(.secondary)
-                Picker("Machines", selection: $store.optionsForPanel) { Text("In the menu bar").tag(false); Text("In this panel").tag(true) }
-                    .pickerStyle(.segmented).labelsHidden().fixedSize()
-            }
-            machines
-        }
-        .toggleStyle(.checkbox).controlSize(.small).font(.system(size: 11)).padding(10)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 8).fill(.primary.opacity(0.05)))
-    }
 }

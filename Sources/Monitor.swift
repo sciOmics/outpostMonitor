@@ -1,62 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import AppKit
-import ServiceManagement
 import SwiftUI
-
-/// Turns the collector's output lines into samples.
-struct Parser {
-    private var cur = Sample()
-    private var cpuNow: (busy: Double, total: Double)?, cpuPrev: (busy: Double, total: Double)?
-    private var netNow = (rx: 0.0, tx: 0.0), netPrev: (rx: Double, tx: Double, up: Double)?
-    private var disks: [Disk] = [], newDisks: [Disk] = []
-
-    mutating func feed(_ line: String) -> Sample? {
-        let f = line.split(separator: " ").map(String.init)
-        func num(_ i: Int) -> Double { i < f.count ? Double(f[i]) ?? 0 : 0 }
-        switch f.first {
-        case "@begin":
-            cur = Sample(); netNow = (0, 0); newDisks = []; cpuNow = nil
-        case "cpu":
-            // user nice system idle iowait irq softirq steal; guest time is already in user.
-            let v = (1...8).map(num), total = v.reduce(0, +)
-            cpuNow = (total - v[3] - v[4], total)
-        case "cpupct": cur.cpu = min(1, max(0, num(1) / 100))
-        case "cores": cur.cores = Int(num(1))
-        case "mem":
-            let bytes = num(2) * 1024
-            switch f.count > 1 ? f[1] : "" {
-            case "MemTotal:": cur.memTotal = bytes
-            case "MemAvailable:": cur.memAvail = bytes
-            case "SwapTotal:": cur.swapTotal = bytes
-            case "SwapFree:": cur.swapFree = bytes
-            default: break
-            }
-        case "load": cur.load = f.dropFirst().prefix(3).joined(separator: "  ")
-        case "uptime": cur.uptime = num(1)
-        case "net": netNow.rx += num(1); netNow.tx += num(2)
-        case "temp": if num(1) > 0 { cur.temp = max(cur.temp ?? 0, num(1) / 1000) }
-        case "gpu" where f.count >= 5:
-            cur.gpus.append(GPU(util: num(1) / 100, memUsed: num(2) * 1_048_576, memTotal: num(3) * 1_048_576, temp: num(4)))
-        case "disk" where f.count >= 5:
-            newDisks.append(Disk(mount: f[4...].joined(separator: " "), total: num(1) * 1024, used: num(2) * 1024, avail: num(3) * 1024))
-        case "@end":
-            if let n = cpuNow, let p = cpuPrev, n.total > p.total {
-                cur.cpu = min(1, max(0, (n.busy - p.busy) / (n.total - p.total)))
-            }
-            cpuPrev = cpuNow
-            if let p = netPrev, cur.uptime > p.up {
-                cur.rx = max(0, netNow.rx - p.rx) / (cur.uptime - p.up)
-                cur.tx = max(0, netNow.tx - p.tx) / (cur.uptime - p.up)
-            }
-            netPrev = (netNow.rx, netNow.tx, cur.uptime)
-            if !newDisks.isEmpty { disks = newDisks }
-            cur.disks = disks
-            return cur
-        default: break
-        }
-        return nil
-    }
-}
 
 /// Keeps one SSH connection to one machine. Main-thread only.
 final class HostMonitor: ObservableObject, Identifiable {
@@ -250,18 +194,19 @@ final class Store: ObservableObject {
     @Published var configError: String?
     @Published var icon = NSImage()
     @Published var options = MenuBarOptions() { didSet { redrawIcon() } }
-    @Published var showOptions = false
-    /// Whether the machine table in Options is about the panel or the menu bar.
-    @Published var optionsForPanel = false
+    /// Whether the machine table in Settings is about the panel or the menu bar.
+    @Published var tableForPanel = false
     let alerts = Alerts()
-    @Published var opensAtLogin = SMAppService.mainApp.status == .enabled
+    @Published var opensAtLogin = Store.loginItemIsOn()
     private var activity: NSObjectProtocol?
 
     func setOpensAtLogin(_ on: Bool) {
-        do { if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() } }
+        configError = nil
+        do { try LoginItem.set(on, Bundle.main.bundleIdentifier ?? "", Bundle.main.executablePath ?? "") }
         catch { configError = "Could not change the login setting: \(error.localizedDescription)" }
-        opensAtLogin = SMAppService.mainApp.status == .enabled
+        opensAtLogin = Self.loginItemIsOn()
     }
+    private static func loginItemIsOn() -> Bool { LoginItem.isOn(Bundle.main.bundleIdentifier ?? "", Bundle.main.executablePath ?? "") }
 
     func begin() {
         signal(SIGPIPE, SIG_IGN)

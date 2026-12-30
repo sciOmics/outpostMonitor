@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import AppKit
-import ServiceManagement
 import SwiftUI
 
 func bytes(_ v: Double) -> String {
@@ -188,14 +187,9 @@ struct Panel: View {
                     }.frame(width: 380)
                 }
             }
-            if store.showOptions { OptionsView(store: store, alerts: store.alerts) }
             HStack {
-                Toggle("Open at login", isOn: Binding(get: { store.opensAtLogin }, set: { store.setOpensAtLogin($0) }))
-                    .toggleStyle(.checkbox)
                 Spacer()
-                Button("Options") { store.showOptions.toggle() }
-                Button("Edit machines") { NSWorkspace.shared.open([Store.configURL], withApplicationAt: URL(fileURLWithPath: "/System/Applications/TextEdit.app"), configuration: .init()) }
-                Button("Reload") { store.reload() }
+                Button { SettingsWindow.shared.show() } label: { Image(systemName: "gearshape") }.help("Settings").accessibilityLabel("Settings")
                 Button("Quit") { NSApp.terminate(nil) }
             }.controlSize(.small).font(.system(size: 11))
         }
@@ -206,6 +200,11 @@ struct Panel: View {
 
 final class Delegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ n: Notification) {
+        // Opened twice, for example at login and by hand: keep the first one.
+        if !Store.testing, let id = Bundle.main.bundleIdentifier, NSRunningApplication.runningApplications(withBundleIdentifier: id).contains(where: {
+            // Only the later one quits, so two that start together do not both give way.
+            $0 != .current && $0.bundleURL == Bundle.main.bundleURL && $0.processIdentifier < getpid()
+        }) { NSApp.terminate(nil); return }
         Store.shared.begin()
         // `OutpostMonitor --test-alert`: show an alert after a moment, as the Test button does.
         if CommandLine.arguments.contains("--test-alert") {
@@ -247,10 +246,9 @@ final class Delegate: NSObject, NSApplicationDelegate {
     b.items = [.init(title: "Desktop and NAS are back online", body: ""), .init(title: "Desktop and NAS are offline", body: "No answer for over a minute.")]
     save(BannerView(banner: b).padding(20), "banner.png")
     s.alerts.blocked = !CommandLine.arguments.contains("--demo")
-    s.showOptions = true
     for panel in [false, true] {
-        s.optionsForPanel = panel
-        save(OptionsView(store: s, alerts: s.alerts).frame(width: s.hosts.count > 3 ? 768 : 380).padding(10).background(Color(nsColor: .windowBackgroundColor)), panel ? "options-panel.png" : "options.png")
+        s.tableForPanel = panel
+        save(SettingsView(store: s, alerts: s.alerts).background(Color(nsColor: .windowBackgroundColor)), panel ? "settings-panel.png" : "settings.png")
     }
     for h in s.hosts {
         let x = h.sample

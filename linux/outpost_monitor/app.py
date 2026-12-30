@@ -35,7 +35,7 @@ class App(Adw.Application):
         super().__init__(application_id=APP_ID, flags=flags)
         self.snapshot, self.demo = snapshot, demo
         self.loop, self.save_login, self.at_login = Loop(), save_login, OpenAtLogin(program)
-        self.panel = self.tray = self.store = self.alert_window = None
+        self.panel = self.tray = self.store = self.alert_window = self.options = None
         self.redraw_waiting = self.want_panel = False
         self.has_tray = None  # not known yet
 
@@ -124,6 +124,8 @@ class App(Adw.Application):
             self.panel.rebuild()
         elif self.panel and self.panel.get_visible():
             self.panel.refresh(host)
+        if self.options and self.options.get_visible():
+            self.options.refresh()
         # Machines report one after another; draw the icon once for all of them.
         if self.tray and not self.redraw_waiting:
             self.redraw_waiting = True

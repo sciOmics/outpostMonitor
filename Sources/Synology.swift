@@ -2,7 +2,7 @@
 import Foundation
 
 /// Read and write speed, and how busy the device is, for one volume or drive.
-struct DiskIO: Identifiable { var name: String; var read, write, busy: Double?; var id: String { name } }
+struct DiskIO: Identifiable { var name: String; var read: Double?, write: Double?, busy: Double?; var id: String { name } }
 
 /// Turns growing counters into rates. SNMP devices refresh their counters only every
 /// few seconds, so time is measured between refreshes, not between our requests.
@@ -38,7 +38,7 @@ final class SynologyReader {
     private var cpu = RateGroup(), net = RateGroup(), volumeRates = RateGroup(), driveRates = RateGroup()
     private var refreshAt = 0.0
     private var cores = 0, ports: [Int: String] = [:], volumeNames: [Int: String] = [:], driveNames: [Int: String] = [:]
-    private var volumes: [Disk] = [], warnings: [String] = []
+    private var volumes: [Disk] = [], arrays: [DiskArray] = []
 
     private static let ucd = "1.3.6.1.4.1.2021", syno = "1.3.6.1.4.1.6574"
     private static let volumeIO = syno + ".102.1.1", driveIO = syno + ".101.1.1", ifX = "1.3.6.1.2.1.31.1.1.1"
@@ -71,7 +71,7 @@ final class SynologyReader {
         s.load = [1, 2, 3].map { String(format: "%.2f", n("\(u).10.1.5.\($0)") / 100) }.joined(separator: "  ")
         s.uptime = n("1.3.6.1.2.1.25.1.1.0") / 100
         s.temp = v[Self.syno + ".1.2.0"]?.double
-        s.disks = volumes; s.warnings = warnings
+        s.disks = volumes; s.arrays = arrays
 
         let rx = try client.column(Self.ifX + ".6"), tx = try client.column(Self.ifX + ".10")
         let counters = Dictionary(uniqueKeysWithValues: ports.map { ($1, [rx[$0]?.double ?? 0, tx[$0]?.double ?? 0]) })
@@ -107,19 +107,31 @@ final class SynologyReader {
         driveNames = try client.column(Self.driveIO + ".2").compactMapValues { v in
             v.string.flatMap { n in ["synoboot", "loop", "md", "dm-", "ram", "zram"].contains { n.hasPrefix($0) } ? nil : n }
         }
-        volumeNames = try client.column(Self.volumeIO + ".2").compactMapValues { $0.string.map(Self.volumeName) }
-
         let raid = Self.syno + ".3.1.1"
         let names = try client.column(raid + ".2"), status = try client.column(raid + ".3")
         let free = try client.column(raid + ".4"), total = try client.column(raid + ".5")
-        volumes = []; warnings = []
+        volumeNames = Self.nameVolumes(try client.column(Self.volumeIO + ".2").compactMapValues(\.string), names.compactMapValues(\.string))
+        volumes = []; arrays = []
         for (i, v) in names.sorted(by: { $0.key < $1.key }) {
             guard let name = v.string else { continue }
-            if let st = status[i]?.double, st != 1 { warnings.append("\(name): \(Self.raidStates[Int(st)] ?? "status \(Int(st))")") }
+            if let st = status[i]?.double {
+                // 2 to 10 are routine work, such as a parity check.
+                arrays.append(DiskArray(name: name, state: st == 1 ? nil : Self.raidStates[Int(st)] ?? "status \(Int(st))", fault: !(1...10).contains(st)))
+            }
             if name.hasPrefix("Volume"), let t = total[i]?.double, let f = free[i]?.double, t > 0 {
                 volumes.append(Disk(mount: name, total: t, used: t - f, avail: f))
             }
         }
+    }
+
+    /// Some models call their volumes "dm-1" or "md3". Both tables list the volumes in the same
+    /// order, so those are matched by position, unless the numbers of volumes differ.
+    static func nameVolumes(_ io: [Int: String], _ raid: [Int: String]) -> [Int: String] {
+        var out = io.mapValues(volumeName)
+        let unnamed = out.filter { !$0.value.hasPrefix("Volume ") }.keys.sorted()
+        let left = raid.sorted { $0.key < $1.key }.map(\.value).filter { $0.hasPrefix("Volume ") && !out.values.contains($0) }
+        if unnamed.count == left.count { for (i, name) in zip(unnamed, left) { out[i] = name } }
+        return out
     }
 
     /// "/dev/vg1/volume_1" or "volume1" -> "Volume 1"; anything else is shown as it is.

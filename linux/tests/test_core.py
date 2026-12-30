@@ -71,6 +71,10 @@ class Rates(unittest.TestCase):
     def test_names(self):
         self.assertEqual(synology.volume_name("/dev/vg1/volume_1"), "Volume 1")
         self.assertEqual(synology.volume_name("dm-3"), "dm-3")
+        name = synology.name_volumes
+        self.assertEqual(name({1: "md3", 2: "dm-1"}, {1: "Volume 2", 2: "Volume 1", 3: "Storage Pool 1"}), {1: "Volume 2", 2: "Volume 1"}, "by order")
+        self.assertEqual(name({1: "/dev/vg1/volume_1", 2: "dm-4"}, {1: "Volume 1", 2: "Volume 3"}), {1: "Volume 1", 2: "Volume 3"}, "known names are kept")
+        self.assertEqual(name({1: "md3"}, {1: "Volume 1", 2: "Volume 2"}), {1: "md3"}, "numbers that do not add up")
         self.assertEqual(sorted(["sata10", "sata2", "nvme0"], key=synology.natural), ["nvme0", "sata2", "sata10"])
 
 
@@ -179,6 +183,20 @@ class Collector(unittest.TestCase):
         self.assertEqual((b.cpu, b.rx, b.tx), (0.5, 1000, 100))
         self.assertEqual(b.disks[0].mount, "/my data", "disks are kept between their less frequent readings")
 
+    def test_drives_and_containers(self):
+        first, linux, none = self.feed(
+            ["uptime 100.00 1", "io nvme0n1 1000000 0 500", "containers", "container running|Up 2 days (healthy)|web",
+             "container exited|Exited (0) 3 days ago|old job", "container running|Up 1 hour (unhealthy)|db"],
+            ["uptime 102.00 1", "io nvme0n1 5000000 2000000 1500", "io sdb 1 1 1", "proc 200.0 2048 3 my worker", "gproc 100 llama",
+             "array md0 ok", "array md1 DEGRADED"],
+            ["uptime 104 1", "containers"])
+        self.assertEqual(first.drive_io, [])
+        self.assertEqual(linux.drive_io, [model.DiskIO("nvme0n1", 2_000_000, 1_000_000, 0.5), model.DiskIO("sdb")], "a new drive has no speed yet")
+        self.assertEqual((linux.io_total, linux.busiest), (3_000_000, 0.5))
+        self.assertEqual([c.name for c in linux.containers], ["web", "old job", "db"], "kept between lists")
+        self.assertEqual(linux.warnings, ["md1: DEGRADED", "Container db: unhealthy"])
+        self.assertEqual(none.containers, [])
+
     def test_macos(self):
         self.assertEqual(self.feed(["cpupct 37.5", "cores 10"])[0].cpu, 0.375)
 
@@ -281,6 +299,15 @@ class Choices(unittest.TestCase):
         self.assertTrue(not s.shows_part("disk", "B") and s.shows_part("disk", "A"))
         self.assertEqual(s["menuBarHidden"], ["B"])
 
+    def test_colors(self):
+        s = self.store().settings
+        s.set_color("cpu", "#1A2BFF")
+        s.set_color("high", "red")
+        s = self.store().settings
+        self.assertEqual([view.color(c, s) for c in ("cpu", "high", "gpu")], ["#1A2BFF", view.LEVELS["high"], view.GRAPHS["gpu"][2]])
+        s.set_color("cpu", None)
+        self.assertEqual((view.color("cpu", s), list(s["menuBarColors"])), (view.GRAPHS["cpu"][2], ["high"]))
+
     def test_damaged_settings(self):
         with open(self.dir.name + "/settings.json", "w") as f:
             f.write('{"menuBarHidden": 3, "menuBarStyle": "lines"}')
@@ -328,7 +355,7 @@ class View(unittest.TestCase):
                          ["0 B", "999 B", "1.0 KB", "10 MB", "1.5 GB", "–"])
         self.assertEqual([view.percent(v) for v in (0, 0.125, 0.995, None)], ["0%", "13%", "100%", "–"])
         self.assertEqual([view.duration(s) for s in (59, 3660, 90000)], ["0h 0m", "1h 1m", "1d 1h"])
-        self.assertEqual([view.level(v) for v in (0.74, 0.75, 0.9)], ["ok", "warm", "hot"])
+        self.assertEqual([view.level(v) for v in (0.74, 0.75, 0.9)], ["normal", "high", "critical"])
 
     def test_card(self):
         names = [r[:2] for r in view.rows(self.host, self.settings)]
@@ -355,6 +382,13 @@ class View(unittest.TestCase):
             self.settings["menuBarStyle"] = style
             picture = icon.svg(view.cells([self.host], self.settings), self.settings).decode()
             self.assertIn(f'width="{width}px" height="18px"', picture)
+        def fills(coloring):
+            self.settings["menuBarColor"] = coloring
+            return icon.svg(view.cells([self.host], self.settings), self.settings)
+        for coloring, slot in (("graph", "cpu"), ("load", "normal")):
+            before = fills(coloring)
+            self.settings.set_color(slot, "#123456")
+            self.assertNotEqual(fills(coloring), before, "an own color is used")
         self.assertNotIn("#000", icon.svg([], self.settings).decode())
 
 

@@ -13,7 +13,7 @@ from .monitor import DENIED, LIVE, NEEDS_SETUP, HostMonitor
 FOLDER = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "outpost-monitor")
 # The same choices, under the same names, as the macOS app keeps. menuBarGraphs is for machines without
 # an entry in menuBarMachineGraphs; panelHidden lists the parts left out of each machine's card.
-DEFAULTS = {"menuBarColor": "mono", "menuBarStyle": "bars", "menuBarGraphs": ["cpu", "memory", "disk"],
+DEFAULTS = {"menuBarColor": "mono", "menuBarColors": {}, "menuBarStyle": "bars", "menuBarGraphs": ["cpu", "memory", "disk"],
             "menuBarHidden": [], "menuBarMachineGraphs": {}, "panelHidden": {},
             "offlineAlerts": True, "offlineAlertsMuted": []}
 
@@ -53,6 +53,10 @@ class Settings(dict):
     def toggle(self, key, item, on):
         """Adds `item` to, or removes it from, the list stored under `key`."""
         self.set(key, [x for x in self[key] if x != item] + ([item] if on else []))
+
+    def set_color(self, slot, text):
+        """`text` is "#RRGGBB", or None for the usual color."""
+        self.set("menuBarColors", {k: v for k, v in self["menuBarColors"].items() if k != slot} | ({slot: text} if text else {}))
 
     def _of(self, key, machine, usual):
         chosen = self[key].get(machine)
