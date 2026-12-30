@@ -37,7 +37,7 @@ The key must not need a passphrase prompt, and the host must already be in `know
 
 ## Menu bar
 
-Click **Options** in the panel to choose which graphs and machines are shown, whether they are
+Click **Options** in the panel to reorder machines and to choose which graphs and machines are shown, whether they are
 bars, line graphs of the last minute, or numbers, and how they are colored:
 not at all, by graph (CPU blue, memory green, GPU purple, disk activity orange, disk space teal),
 or by level (green, orange from 75%, red from 90%).

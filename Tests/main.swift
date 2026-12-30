@@ -45,6 +45,13 @@ check("offline since launch stays quiet", play(&t, 0, 300, ["a": false, "b": tru
 t = OfflineTracker(); _ = play(&t, 0, 20, up); _ = play(&t, 20, 100, ["a": false, "b": true])
 check("muting while offline sends nothing", play(&t, 100, 200, ["b": true]) + play(&t, 200, 220, up) == [])
 
+let list = Data(#"[{"name":"A","ssh":["-i","~/.ssh/id","u@h"]},{"snmp":"10.0.0.2","name":"NAS","note":{"x":1}},{"name":"C","ssh":["c"]}]"#.utf8)
+let moved = (try? MachineList.reordered(list, ["A", "C", "NAS"])) ?? Data(), again = (try? JSONSerialization.jsonObject(with: moved) as? [[String: Any]]) ?? []
+check("reorder machine list", (try? JSONDecoder().decode([HostConfig].self, from: moved))?.map(\.name) == ["A", "C", "NAS"], String(decoding: moved, as: UTF8.self))
+check("reorder keeps every setting", (again.last?["note"] as? [String: Int]) == ["x": 1] && (again.first?["ssh"] as? [String]) == ["-i", "~/.ssh/id", "u@h"])
+check("reorder keeps machines it was not told about", (try? JSONDecoder().decode([HostConfig].self, from: MachineList.reordered(list, ["C"])))?.map(\.name) == ["C", "A", "NAS"])
+check("reorder refuses a broken file", (try? MachineList.reordered(Data("[{".utf8), ["A"])) == nil)
+
 func reader(_ u: String, _ a: String, _ p: String, _ port: UInt16) -> SynologyReader {
     SynologyReader(host: "127.0.0.1", port: port, credentials: SNMPCredentials(user: u, auth: a, priv: p))
 }

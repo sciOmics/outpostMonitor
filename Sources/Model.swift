@@ -23,3 +23,23 @@ struct Sample {
     var busiest: Double? { (volumeIO + driveIO).compactMap(\.busy).max() }
     var memFraction: Double { memTotal > 0 ? (memTotal - memAvail) / memTotal : 0 }
 }
+
+enum MachineList {
+    /// The machine list file with its entries in the order of `names`. Entries that are not
+    /// named keep their order at the end, and settings this version does not know are kept.
+    static func reordered(_ file: Data, _ names: [String]) throws -> Data {
+        guard var rest = try JSONSerialization.jsonObject(with: file) as? [[String: Any]] else { throw CocoaError(.fileReadCorruptFile) }
+        var sorted: [[String: Any]] = []
+        for n in names {
+            if let i = rest.firstIndex(where: { $0["name"] as? String == n }) { sorted.append(rest.remove(at: i)) }
+        }
+        func json(_ v: Any) throws -> String {
+            String(decoding: try JSONSerialization.data(withJSONObject: v, options: [.fragmentsAllowed, .withoutEscapingSlashes, .sortedKeys]), as: UTF8.self)
+        }
+        let lines = try (sorted + rest).map { e -> String in
+            let keys = e.keys.sorted { ($0 == "name" ? "" : $0) < ($1 == "name" ? "" : $1) }
+            return "  { " + (try keys.map { "\(try json($0)): \(try json(e[$0]!))" }.joined(separator: ", ")) + " }"
+        }
+        return Data(("[\n" + lines.joined(separator: ",\n") + "\n]\n").utf8)
+    }
+}

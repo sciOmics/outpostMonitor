@@ -296,5 +296,19 @@ final class Store: ObservableObject {
         redrawIcon()
     }
 
+    /// Moves a machine one place and saves the order in hosts.json. Connections stay as they are.
+    func move(_ host: HostMonitor, by step: Int) {
+        guard let from = hosts.firstIndex(where: { $0.id == host.id }), hosts.indices.contains(from + step) else { return }
+        var order = hosts
+        order.swapAt(from, from + step)
+        do {
+            let file = Self.configURL.resolvingSymlinksInPath()
+            try MachineList.reordered(Data(contentsOf: file), order.map(\.config.name)).write(to: file, options: .atomic)
+            hosts = order
+            configError = nil
+            redrawIcon()
+        } catch { configError = "Could not save the order in hosts.json: \(error.localizedDescription)" }
+    }
+
     func redrawIcon() { icon = menuBarIcon(hosts, options, dark: menuBarIsDark()) }
 }

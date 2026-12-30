@@ -146,9 +146,33 @@ struct OptionsView: View {
         Binding(get: { store.options[keyPath: path].contains(v) != inverted },
                 set: { on in if on != inverted { store.options[keyPath: path].insert(v) } else { store.options[keyPath: path].remove(v) } })
     }
+    /// Listed in menu bar order: the top one is leftmost.
+    private var machines: some View {
+        Grid(alignment: .center, horizontalSpacing: 14, verticalSpacing: 3) {
+            GridRow {
+                Text("Top is leftmost").gridColumnAlignment(.leading)
+                Text("Menu bar"); Text("Alerts"); Text("Order")
+            }.foregroundStyle(.secondary).font(.system(size: 10))
+            ForEach(store.hosts) { h in
+                let n = h.config.name
+                GridRow {
+                    Text(n).lineLimit(1).frame(maxWidth: 110, alignment: .leading)
+                    Toggle("Show \(n) in the menu bar", isOn: has(\.hidden, n, inverted: true)).labelsHidden()
+                    Toggle("Alert me about \(n)", isOn: Binding(get: { !alerts.muted.contains(n) }, set: { on in if on { alerts.muted.remove(n) } else { alerts.muted.insert(n) } }))
+                        .labelsHidden().disabled(!alerts.enabled)
+                    HStack(spacing: 2) {
+                        Button { store.move(h, by: -1) } label: { Image(systemName: "chevron.up") }
+                            .disabled(h.id == store.hosts.first?.id).accessibilityLabel("Move \(n) left").help("Move left in the menu bar")
+                        Button { store.move(h, by: 1) } label: { Image(systemName: "chevron.down") }
+                            .disabled(h.id == store.hosts.last?.id).accessibilityLabel("Move \(n) right").help("Move right in the menu bar")
+                    }
+                }
+            }
+        }
+    }
+
     var body: some View {
         Grid(alignment: .topLeading, horizontalSpacing: 12, verticalSpacing: 8) {
-            GridRow { Text("Menu bar").fontWeight(.semibold).gridCellColumns(2) }
             GridRow {
                 Text("Style").foregroundStyle(.secondary)
                 Picker("Style", selection: $store.options.style) { ForEach(BarStyle.allCases) { Text($0.title).tag($0) } }
@@ -173,32 +197,21 @@ struct OptionsView: View {
                 }
             }
             GridRow {
-                Text("Machines").foregroundStyle(.secondary)
-                LazyVGrid(columns: Self.columns, alignment: .leading, spacing: 4) {
-                    ForEach(store.hosts) { h in Toggle(h.config.name, isOn: has(\.hidden, h.config.name, inverted: true)).lineLimit(1) }
+                Text("Alerts").foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Toggle("Notify me when a machine goes offline", isOn: $alerts.enabled)
+                        Button("Test") { alerts.sendTest() }.disabled(!alerts.enabled)
+                    }
+                    if alerts.enabled && alerts.blocked {
+                        Text("Notifications are off for this app, so alerts stay in the corner of the screen until clicked. To change that: System Settings > Notifications.")
+                            .foregroundStyle(.secondary).frame(width: 290, alignment: .leading).fixedSize(horizontal: false, vertical: true)
+                    }
                 }
             }
-            GridRow { Toggle("Notify me when a machine goes offline", isOn: $alerts.enabled).fontWeight(.semibold).gridCellColumns(2).padding(.top, 4) }
-            if alerts.enabled {
-                GridRow {
-                    Text("Watch").foregroundStyle(.secondary)
-                    LazyVGrid(columns: Self.columns, alignment: .leading, spacing: 4) {
-                        ForEach(store.hosts) { h in
-                            let n = h.config.name
-                            Toggle(n, isOn: Binding(get: { !alerts.muted.contains(n) }, set: { on in if on { alerts.muted.remove(n) } else { alerts.muted.insert(n) } })).lineLimit(1)
-                        }
-                    }
-                }
-                GridRow {
-                    Color.clear.frame(width: 1, height: 1)
-                    HStack {
-                        Button("Test") { alerts.sendTest() }
-                        if alerts.blocked {
-                            Text("Notifications are off for this app, so alerts stay in the corner of the screen until clicked. To change that: System Settings > Notifications.")
-                                .foregroundStyle(.secondary).frame(width: 240, alignment: .leading).fixedSize(horizontal: false, vertical: true)
-                        }
-                    }
-                }
+            GridRow {
+                Text("Machines").foregroundStyle(.secondary)
+                machines
             }
         }
         .toggleStyle(.checkbox).controlSize(.small).font(.system(size: 11)).padding(10)
