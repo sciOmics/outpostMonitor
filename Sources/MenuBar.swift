@@ -72,7 +72,7 @@ func menuBarIcon(_ hosts: [HostMonitor], _ options: MenuBarOptions, dark: Bool) 
     }
     // Always leave something to click.
     guard !cells.isEmpty else {
-        let i = NSImage(systemSymbolName: "server.rack", accessibilityDescription: "Outpost Monitor") ?? NSImage()
+        let i = Bundle.main.url(forResource: "MenuBarIcon", withExtension: "svg").flatMap(NSImage.init(contentsOf:)) ?? NSImage()
         i.isTemplate = true
         return i
     }

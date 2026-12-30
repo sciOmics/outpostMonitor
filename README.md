@@ -1,3 +1,5 @@
+<img src="design/icon.svg" width="128" alt="">
+
 # Outpost Monitor
 
 A macOS menu bar app that shows live stats for your other computers: CPU, memory,
@@ -66,6 +68,7 @@ screen instead, and they stay until you click them.
 | --- | --- |
 | `Resources/collector.sh` | Script run on Linux and macOS machines; read-only |
 | `Sources/Monitor.swift` | Connections and retries |
+| `design/make-icon.sh` | Redraws the icon from `design/icon.py` |
 | `Sources/MenuBar.swift` | Menu bar icon and its options |
 | `Sources/Alerts.swift` | When to alert, and sending it |
 | `Sources/Banner.swift` | The app's own on-screen alert |
