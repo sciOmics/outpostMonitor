@@ -107,11 +107,10 @@ final class SynologyReader {
         driveNames = try client.column(Self.driveIO + ".2").compactMapValues { v in
             v.string.flatMap { n in ["synoboot", "loop", "md", "dm-", "ram", "zram"].contains { n.hasPrefix($0) } ? nil : n }
         }
-        volumeNames = try client.column(Self.volumeIO + ".2").compactMapValues { $0.string.map(Self.volumeName) }
-
         let raid = Self.syno + ".3.1.1"
         let names = try client.column(raid + ".2"), status = try client.column(raid + ".3")
         let free = try client.column(raid + ".4"), total = try client.column(raid + ".5")
+        volumeNames = Self.nameVolumes(try client.column(Self.volumeIO + ".2").compactMapValues(\.string), names.compactMapValues(\.string))
         volumes = []; warnings = []
         for (i, v) in names.sorted(by: { $0.key < $1.key }) {
             guard let name = v.string else { continue }
@@ -120,6 +119,16 @@ final class SynologyReader {
                 volumes.append(Disk(mount: name, total: t, used: t - f, avail: f))
             }
         }
+    }
+
+    /// Some models call their volumes "dm-1" or "md3". Both tables list the volumes in the same
+    /// order, so those are matched by position, unless the numbers of volumes differ.
+    static func nameVolumes(_ io: [Int: String], _ raid: [Int: String]) -> [Int: String] {
+        var out = io.mapValues(volumeName)
+        let unnamed = out.filter { !$0.value.hasPrefix("Volume ") }.keys.sorted()
+        let left = raid.sorted { $0.key < $1.key }.map(\.value).filter { $0.hasPrefix("Volume ") && !out.values.contains($0) }
+        if unnamed.count == left.count { for (i, name) in zip(unnamed, left) { out[i] = name } }
+        return out
     }
 
     /// "/dev/vg1/volume_1" or "volume1" -> "Volume 1"; anything else is shown as it is.

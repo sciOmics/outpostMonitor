@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import AppKit
-import ServiceManagement
 import SwiftUI
 
 /// Turns the collector's output lines into samples.
@@ -250,18 +249,19 @@ final class Store: ObservableObject {
     @Published var configError: String?
     @Published var icon = NSImage()
     @Published var options = MenuBarOptions() { didSet { redrawIcon() } }
-    @Published var showOptions = false
-    /// Whether the machine table in Options is about the panel or the menu bar.
-    @Published var optionsForPanel = false
+    /// Whether the machine table in Settings is about the panel or the menu bar.
+    @Published var tableForPanel = false
     let alerts = Alerts()
-    @Published var opensAtLogin = SMAppService.mainApp.status == .enabled
+    @Published var opensAtLogin = Store.loginItemIsOn()
     private var activity: NSObjectProtocol?
 
     func setOpensAtLogin(_ on: Bool) {
-        do { if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() } }
+        configError = nil
+        do { try LoginItem.set(on, Bundle.main.bundleIdentifier ?? "", Bundle.main.executablePath ?? "") }
         catch { configError = "Could not change the login setting: \(error.localizedDescription)" }
-        opensAtLogin = SMAppService.mainApp.status == .enabled
+        opensAtLogin = Self.loginItemIsOn()
     }
+    private static func loginItemIsOn() -> Bool { LoginItem.isOn(Bundle.main.bundleIdentifier ?? "", Bundle.main.executablePath ?? "") }
 
     func begin() {
         signal(SIGPIPE, SIG_IGN)

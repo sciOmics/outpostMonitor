@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import Foundation
+import AppKit
 
 var failed = 0
 func check(_ name: String, _ ok: Bool, _ got: Any = "") { print(ok ? "ok  " : "FAIL", name, ok ? "" : "got \(got)"); if !ok { failed += 1 } }
@@ -45,6 +45,18 @@ check("offline since launch stays quiet", play(&t, 0, 300, ["a": false, "b": tru
 t = OfflineTracker(); _ = play(&t, 0, 20, up); _ = play(&t, 20, 100, ["a": false, "b": true])
 check("muting while offline sends nothing", play(&t, 100, 200, ["b": true]) + play(&t, 200, 220, up) == [])
 
+check("volumes named by order", SynologyReader.nameVolumes([1: "md3", 2: "dm-1"], [1: "Volume 2", 2: "Volume 1", 3: "Storage Pool 1"]) == [1: "Volume 2", 2: "Volume 1"])
+check("known volume names are kept", SynologyReader.nameVolumes([1: "/dev/vg1/volume_1", 2: "dm-4"], [1: "Volume 1", 2: "Volume 3"]) == [1: "Volume 1", 2: "Volume 3"])
+check("volumes that do not add up keep their device names", SynologyReader.nameVolumes([1: "md3"], [1: "Volume 1", 2: "Volume 2"]) == [1: "md3"])
+check("colors survive saving", NSColor(hex: "#1A2BFF")?.hex == "#1A2BFF" && NSColor(hex: "red") == nil && NSColor(hex: "#12345") == nil && NSColor(hex: "#+12345") == nil)
+let agentID = "io.github.sciomics.outpost-test-\(ProcessInfo.processInfo.processIdentifier)"
+do {
+    check("login item starts off", !LoginItem.isOn(agentID, "/a/b"))
+    try LoginItem.set(true, agentID, "/a/b")
+    check("login item on, for this copy only", LoginItem.isOn(agentID, "/a/b") && !LoginItem.isOn(agentID, "/other"))
+    try LoginItem.set(false, agentID, "/a/b"); try LoginItem.set(false, agentID, "/a/b")
+    check("login item off", !LoginItem.isOn(agentID, "/a/b") && !FileManager.default.fileExists(atPath: LoginItem.file(agentID).path))
+} catch { check("login item", false, error) }
 let list = Data(#"[{"name":"A","ssh":["-i","~/.ssh/id","u@h"]},{"snmp":"10.0.0.2","name":"NAS","note":{"x":1}},{"name":"C","ssh":["c"]}]"#.utf8)
 let moved = (try? MachineList.reordered(list, ["A", "C", "NAS"])) ?? Data(), again = (try? JSONSerialization.jsonObject(with: moved) as? [[String: Any]]) ?? []
 check("reorder machine list", (try? JSONDecoder().decode([HostConfig].self, from: moved))?.map(\.name) == ["A", "C", "NAS"], String(decoding: moved, as: UTF8.self))
