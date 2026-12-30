@@ -370,5 +370,6 @@ final class Store: ObservableObject {
         } catch { configError = "Could not save the order in hosts.json: \(error.localizedDescription)" }
     }
 
-    func redrawIcon() { icon = menuBarIcon(hosts, options, dark: menuBarIsDark()) }
+    func redrawIcon() { icon = menuBarIcon(hosts, options, heat: heat, dark: menuBarIsDark()) }
+    func heat(_ h: HostMonitor) -> Heat? { h.sample.flatMap { Limit.hottest($0) { alerts.limit($0, h.config.name) } } }
 }

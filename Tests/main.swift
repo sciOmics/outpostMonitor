@@ -64,7 +64,16 @@ check("upkeep is kept between looks", kept.upkeep == Upkeep(restart: ["libc6", "
 check("upkeep in a few words", kept.upkeep?.notes == ["Restart needed", "5 security updates", "2 failed services"], kept.upkeep?.notes as Any)
 check("services that can't be listed stay as they were", look("@begin\nuptime 208 1\nupkeep\n@end").upkeep == Upkeep(failed: kept.upkeep?.failed))
 check("old container use is not shown", look("@begin\nuptime 240 1\n@end").containers.first?.cpu == nil)
-check("drives in a few words", driveSummary([Drive(name: "1", temp: 34), Drive(name: "2", trouble: "FAILING", temp: 41)]) == "1 of 2 drives healthy · 34 to 41°C" && driveSummary([]) == nil)
+check("drives in a few words", driveSummary([Drive(name: "1", temp: 34), Drive(name: "2", trouble: "FAILING", temp: 41)]) == "1 of 2 drives healthy" && driveSummary([]) == nil)
+check("coolest and hottest drive", driveTemps([Drive(name: "1", temp: 34.6), Drive(name: "2", temp: 41), Drive(name: "3")]) == [34, 41] && driveTemps([Drive(name: "1", temp: 34), Drive(name: "2", temp: 34)]) == [34] && driveTemps([]) == [])
+do {
+    var s = Sample(); s.temp = 60; s.gpus = [GPU(util: 0, memUsed: 0, memTotal: 0, temp: 75)]
+    let usual = { (l: Limit) in l.usual }
+    check("a machine is as hot as its hottest part", Limit.hottest(s, limits: usual) == .warm && Limit.hottest(Sample(), limits: usual) == nil && Limit.hottest(s) { $0 == .cpuTemp ? 60 : $0.usual } == .hot)
+    check("names colored always, when warm, or never", NameHeat.always.shows(.cool) == .cool && NameHeat.warm.shows(.cool) == nil && NameHeat.warm.shows(.warm) == .warm && NameHeat.off.shows(.hot) == nil)
+}
+check("temperature colors follow the limit", [75.9, 76, 94.9, 95].map { Limit.cpuTemp.heat($0, limit: 95) } == [.cool, .warm, .warm, .hot]
+    && Limit.driveTemp.heat(60, limit: 60) == .hot && Limit.cpuTemp.heat(60, limit: 60) == .hot && Limit.gpuTemp.heat(87, limit: 0) == .hot && Limit.gpuTemp.heat(60, limit: 0) == .cool)
 check("drive health", SynologyReader.driveTrouble(status: 1, health: 1) == nil && SynologyReader.driveTrouble(status: 3, health: nil) == nil && SynologyReader.driveTrouble(status: 1, health: 4) == "FAILING" && SynologyReader.driveTrouble(status: 5, health: nil) == "CRASHED")
 
 do {

@@ -92,7 +92,7 @@ struct MachineDetail: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 6) {
                 Circle().fill(host.color).frame(width: 8, height: 8)
-                Text(summary).foregroundStyle(.secondary).monospacedDigit()
+                summary.foregroundStyle(.secondary).monospacedDigit()
                 Spacer()
                 if host.config.ssh != nil { Button("Open terminal") { Windows.shared.terminal(host.config) } }
             }
@@ -113,15 +113,17 @@ struct MachineDetail: View {
         .frame(minWidth: 480, maxWidth: .infinity, minHeight: 320, maxHeight: .infinity, alignment: .topLeading)
     }
 
-    private var summary: String {
+    private var summary: Text {
         switch host.status {
         case .live:
-            guard let s = host.sample else { return "Connected" }
-            return ["\(s.cores) cores", "CPU \(percent(s.cpu))", "memory \(bytes(s.memTotal - s.memAvail)) of \(bytes(s.memTotal))", s.temp.map { "\(Int($0))°C" }, "up \(duration(s.uptime))"].compactMap { $0 }.joined(separator: " · ")
-        case .connecting: return "Connecting…"
-        case .offline(let m): return "Offline: \(m)"
-        case .denied(let m): return m
-        case .needsSetup: return "Needs its SNMP login"
+            guard let s = host.sample else { return Text("Connected") }
+            let start = ["\(s.cores) cores", "CPU \(percent(s.cpu))", "memory \(bytes(s.memTotal - s.memAvail)) of \(bytes(s.memTotal))"]
+                .joined(separator: " · "), up = "up \(duration(s.uptime))"
+            return s.temp.map { Text("\(start) · \(store.alerts.text(.cpuTemp, $0, host.config.name)) · \(up)") } ?? Text("\(start) · \(up)")
+        case .connecting: return Text("Connecting…")
+        case .offline(let m): return Text("Offline: \(m)")
+        case .denied(let m): return Text(m)
+        case .needsSetup: return Text("Needs its SNMP login")
         }
     }
 
@@ -252,7 +254,7 @@ struct MachineDetail: View {
                     GridRow {
                         Text("\(x.name)  \(Text(x.model).foregroundStyle(.secondary))").lineLimit(1)
                         Text(x.trouble ?? "Healthy").foregroundStyle(x.trouble == nil ? AnyShapeStyle(.primary) : AnyShapeStyle(.red))
-                        Text(x.temp.map { "\(Int($0))°C" } ?? "–")
+                        x.temp.map { store.alerts.text(.driveTemp, $0, host.config.name) } ?? Text("–")
                         Text(x.badSectors.map { "\($0)" } ?? "–").foregroundStyle((x.badSectors ?? 0) > 0 ? AnyShapeStyle(.orange) : AnyShapeStyle(.primary))
                         if d.contains(where: { $0.life != nil }) { Text(x.life.map { "\($0)%" } ?? "–") }
                     }.monospacedDigit().accessibilityElement(children: .combine)

@@ -88,15 +88,17 @@ class Drive:
 
 
 def drive_summary(drives):
-    """"5 drives healthy · 34 to 41°C". Unhealthy ones are among the warnings."""
+    """"5 drives healthy". Unhealthy ones are among the warnings."""
     if not drives:
         return None
-    ok, temps = sum(d.trouble is None for d in drives), [int(d.temp) for d in drives if d.temp is not None]
-    text = f"{ok} drive{'' if ok == 1 else 's'} healthy" if ok == len(drives) else f"{ok} of {len(drives)} drives healthy"
-    if temps:
-        low, high = min(temps), max(temps)
-        text += f" · {low}°C" if low == high else f" · {low} to {high}°C"
-    return text
+    ok = sum(d.trouble is None for d in drives)
+    return f"{ok} drive{'' if ok == 1 else 's'} healthy" if ok == len(drives) else f"{ok} of {len(drives)} drives healthy"
+
+
+def drive_temps(drives):
+    """The coolest and the hottest drive, or one temperature if they are the same."""
+    temps = [int(d.temp) for d in drives if d.temp is not None]
+    return sorted({min(temps), max(temps)}) if temps else []
 
 
 @dataclass

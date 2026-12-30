@@ -7,7 +7,7 @@ from gi.repository import Adw, Gio, GLib, Gtk, Pango, PangoCairo
 
 from .history import DAY, METRICS, points, round_top, ticks
 from .icon import rgb, rounded
-from .panel import BLUE, DOTS, MessageRow, box, label, switch
+from .panel import BLUE, DOTS, MessageRow, box, label, set_text, switch
 from .view import bytes_text, containers, health, percent, programs, summary
 
 TABS = {"programs": "Programs", "containers": "Containers", "health": "Health", "history": "History", "events": "Events"}
@@ -201,7 +201,7 @@ class MachineWindow(Adw.Window):
         """Shows the latest reading."""
         h, s = self.host, self.host.sample if self.host else None
         self.dot.queue_draw()
-        self.summary.set_text(summary(h) if h else f"{self.name} is no longer in the machine list.")
+        set_text(self.summary, summary(h, self.app.store.settings) if h else f"{self.name} is no longer in the machine list.")
         self.terminal.set_visible(bool(h and h.config.ssh))
         self._show_messages(h)
         has = {"programs": bool(s.programs) if s else bool(h and (h.config.ssh or h.config.local)), "containers": bool(s and s.containers),
@@ -215,7 +215,7 @@ class MachineWindow(Adw.Window):
         if tab in ("programs", "containers") and s:
             self.table.set_rows(self._programs(s) if tab == "programs" else self._containers(s))
         elif tab == "health":
-            self._show_health(health(h))
+            self._show_health(health(h, self.app.store.settings))
 
     def _show_messages(self, h):
         dismissed = self.app.store.settings.dismissed(self.name)

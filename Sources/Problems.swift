@@ -26,6 +26,28 @@ enum Limit: String, CaseIterable, Identifiable {
     }
 }
 
+/// How warm a temperature is for the part it is from: warm from 80% of the limit, hot at the limit, where alerts start.
+enum Heat: Int { case cool, warm, hot }
+extension Limit {
+    /// A limit that is switched off still says what is hot, by its usual value.
+    func heat(_ t: Double, limit: Int) -> Heat {
+        let top = Double(limit > 0 ? limit : usual)
+        return t >= top ? .hot : t >= top * 0.8 ? .warm : .cool
+    }
+    /// The worst of a machine's CPU, GPU and drives, each by its own limit. Nil when it reports no temperature.
+    static func hottest(_ s: Sample, limits: (Limit) -> Int) -> Heat? {
+        [cpuTemp, gpuTemp, driveTemp].flatMap { l in l.values(s).map { l.heat($0.1, limit: limits(l)) } }.max { $0.rawValue < $1.rawValue }
+    }
+}
+
+/// Whether temperatures color the names in the menu bar.
+enum NameHeat: String, CaseIterable, Identifiable {
+    case off, always, warm
+    var id: String { rawValue }
+    var title: String { switch self { case .off: "Off"; case .always: "Always"; case .warm: "Only when warm or hot" } }
+    func shows(_ h: Heat?) -> Heat? { self == .off || self == .warm && h == .cool ? nil : h }
+}
+
 /// Something that is wrong with a machine, or could be. Kept free of clocks and system calls so it can be tested.
 struct Condition: Equatable {
     var key: String

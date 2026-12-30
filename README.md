@@ -103,6 +103,9 @@ orange wrench means there is something to do, such as a restart. Point at one to
 The x beside a message hides it, only in Outpost, until it changes: another failed service, for example,
 or a limit that is crossed again. A machine's window can show the hidden ones again. Alerts are not affected.
 
+Temperatures are green, orange from 80% of the machine's alert limit, and red at the limit. For a CPU with
+the usual limit of 95°C, orange starts at 76°C.
+
 The arrow to the left of a machine collapses it to just its name, which still tells you if something is
 wrong. Hold Option to collapse or expand all of them.
 
@@ -148,6 +151,8 @@ Each machine has its initial, or a short name you choose, and its own graphs. Cl
 
 - **Style:** bars, line graphs of the last minute, or numbers.
 - **Names:** beside or under the graphs. Type a name for a machine in the table.
+- **Color names by temperature:** always, or only when a machine is warm or hot. The hottest of its CPU, GPU
+  and drives counts. Machines that report no temperature keep the usual color.
 - **Color:** none, by graph (CPU blue, memory green, GPU purple, disk activity orange, disk space teal),
   or by level (green, orange from 75%, red from 90%). Click a color to pick your own.
 - **Machines:** choose what each machine shows, separately for the menu bar and the panel. Click a column

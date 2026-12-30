@@ -19,7 +19,7 @@ FOLDER = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~
 # panelColumns 0 is automatic; historyDays 0 is off; alertLimits holds those that differ from the usual ones.
 DEFAULTS = {"menuBarColor": "mono", "menuBarColors": {}, "menuBarStyle": "bars", "menuBarGraphs": ["cpu", "memory", "disk"],
             "menuBarHidden": [], "menuBarMachineGraphs": {}, "panelHidden": {},
-            "menuBarNamePlace": "beside", "menuBarLabels": {}, "panelClick": "window", "panelColumns": 0,
+            "menuBarNamePlace": "beside", "menuBarNameHeat": "off", "menuBarLabels": {}, "panelClick": "window", "panelColumns": 0,
             "panelCollapsed": [], "dismissedMessages": {},
             "offlineAlerts": True, "offlineAlertsMuted": [], "healthAlertsMuted": [], "alertLimits": {}, "historyDays": 30}
 LONGEST_LABEL = 12

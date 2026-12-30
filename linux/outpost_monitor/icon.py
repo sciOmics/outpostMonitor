@@ -7,7 +7,7 @@ import cairo
 
 from . import resource
 from .monitor import RECENT
-from .view import GRAPHS, STYLES, color, level, percent, points
+from .view import GRAPHS, HEAT, STYLES, color, level, percent, points
 
 HEIGHT, GAP = 18, 5  # the gap is between machines
 INK = (1.0, 1.0, 1.0)  # GNOME's top bar is dark in both light and dark style
@@ -51,7 +51,7 @@ class Layout:
         c = cairo.Context(cairo.ImageSurface(cairo.FORMAT_A8, 1, 1))
         _font(c, self.size, True)
         self.places, x = [], GAP / 2  # x of the name, x of the first graph
-        for name, _, bars in cells:
+        for name, _, bars, _ in cells:
             n = math.ceil(c.text_extents(name).x_advance)
             # The last graph's gap is left out: the space between machines is the same for all.
             g = max(0, len(bars) * self.each - (1 if self.style == "bars" else 3))
@@ -63,8 +63,8 @@ class Layout:
 
 def draw(c, cells, at, settings):
     coloring, style, top, height = settings["menuBarColor"], at.style, at.top, at.height
-    for (name, live, bars), (name_x, start) in zip(cells, at.places):
-        _text(c, name, name_x, 16.5 if at.under else 12.5, at.size, INK, 1 if live else 0.4, bold=True)
+    for (name, live, bars, heat), (name_x, start) in zip(cells, at.places):
+        _text(c, name, name_x, 16.5 if at.under else 12.5, at.size, rgb(HEAT[heat][1]) if heat else INK, 1 if live else 0.4, bold=True)
         for j, (graph, v, past) in enumerate(bars):
             left = start + j * at.each
             paint = INK if coloring == "mono" else rgb(color(graph if coloring == "graph" else level(v), settings))

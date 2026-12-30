@@ -16,7 +16,7 @@ func duration(_ s: Double) -> String {
 func level(_ v: Double) -> Color { v >= 0.9 ? .red : v >= 0.75 ? .orange : .accentColor }
 
 struct Meter: View {
-    let label: String, value: Double?, detail: String
+    let label: String, value: Double?, detail: Text
     var warns = true
     var body: some View {
         HStack(spacing: 8) {
@@ -28,11 +28,13 @@ struct Meter: View {
                 }
             }.frame(height: 5)
             Text(percent(value)).monospacedDigit().frame(width: 36, alignment: .trailing)
-            Text(detail).foregroundStyle(.secondary).monospacedDigit().lineLimit(1).frame(width: 112, alignment: .trailing)
+            detail.foregroundStyle(.secondary).monospacedDigit().lineLimit(1).frame(width: 112, alignment: .trailing)
         }
         .accessibilityElement(children: .combine)
     }
 }
+
+extension Meter { init(label: String, value: Double?, detail: String) { self.init(label: label, value: value, detail: Text(verbatim: detail)) } }
 
 struct Sparkline: View {
     let values: [Double]
@@ -67,6 +69,7 @@ extension HostMonitor {
 struct HostCard: View {
     @ObservedObject var host: HostMonitor
     let options: MenuBarOptions
+    @ObservedObject var alerts: Alerts
     @Binding var expanded: Set<String>
     @Binding var collapsed: Set<String>
     @Binding var dismissed: [String: Set<String>]
@@ -236,21 +239,26 @@ struct HostCard: View {
         }.font(.system(size: 10))
     }
 
+    private func heat(_ l: Limit, _ t: Double) -> Text { alerts.text(l, t, host.config.name) }
+    private func driveText(_ d: String, _ t: [Double]) -> Text {
+        switch t.count { case 0: Text(d); case 1: Text("\(d) · \(heat(.driveTemp, t[0]))"); default: Text("\(d) · \(heat(.driveTemp, t[0])) to \(heat(.driveTemp, t[1]))") }
+    }
+
     @ViewBuilder private func stats(_ s: Sample) -> some View {
         MessageList(messages: messages) { dismissed[host.config.name, default: []].formUnion($0) }
         if shows(.upkeep) {
-            if let d = driveSummary(s.drives) { Text(d).foregroundStyle(.secondary) }
+            if let d = driveSummary(s.drives) { driveText(d, driveTemps(s.drives)).foregroundStyle(.secondary).monospacedDigit() }
         }
         if shows(.cpu) {
             Sparkline(values: host.cpuHistory)
-            Meter(label: "CPU", value: s.cpu, detail: "\(s.cores) cores" + (s.temp.map { " · \(Int($0))°C" } ?? ""))
+            Meter(label: "CPU", value: s.cpu, detail: s.temp.map { Text("\(String(s.cores)) cores · \(heat(.cpuTemp, $0))") } ?? Text("\(String(s.cores)) cores"))
         }
         if shows(.memory) {
             Meter(label: "Memory", value: s.memFraction, detail: "\(bytes(s.memTotal - s.memAvail)) / \(bytes(s.memTotal))")
         }
         if shows(.gpu) {
             ForEach(Array(s.gpus.enumerated()), id: \.offset) { _, g in
-                Meter(label: "GPU", value: g.util, detail: "\(Int(g.temp))°C", warns: false)
+                Meter(label: "GPU", value: g.util, detail: heat(.gpuTemp, g.temp), warns: false)
                 Meter(label: "GPU mem", value: g.memTotal > 0 ? g.memUsed / g.memTotal : 0, detail: "\(bytes(g.memUsed)) / \(bytes(g.memTotal))")
             }
         }
@@ -298,6 +306,9 @@ struct Tight: LabelStyle { func makeBody(configuration c: Configuration) -> some
 struct Cards: View {
     @ObservedObject var store: Store
     let columns: Int
+    private func card(_ h: HostMonitor) -> some View {
+        HostCard(host: h, options: store.options, alerts: store.alerts, expanded: $store.expanded, collapsed: $store.options.collapsed, dismissed: $store.dismissed, names: store.hosts.map(\.config.name))
+    }
     /// Of one column; nil fills the space there is.
     var width: CGFloat?
     var body: some View {
@@ -305,7 +316,7 @@ struct Cards: View {
         HStack(alignment: .top, spacing: 8) {
             ForEach(0..<columns, id: \.self) { c in
                 VStack(spacing: 8) {
-                    ForEach(Array(store.hosts.enumerated()).filter { place[$0.offset] == c }.map(\.element)) { HostCard(host: $0, options: store.options, expanded: $store.expanded, collapsed: $store.options.collapsed, dismissed: $store.dismissed, names: store.hosts.map(\.config.name)) }
+                    ForEach(Array(store.hosts.enumerated()).filter { place[$0.offset] == c }.map(\.element)) { card($0) }
                 }.frame(width: width).frame(maxWidth: .infinity)
             }
         }
@@ -419,8 +430,8 @@ final class Delegate: NSObject, NSApplicationDelegate {
     save(Panel(store: s).background(Color(nsColor: .windowBackgroundColor)), "panel.png")
     save(Panel(store: s).background(Color(nsColor: .windowBackgroundColor)), "panel-dark.png", dark: true)
     save(VStack(spacing: 0) {
-        Image(nsImage: menuBarIcon(s.hosts, s.options, dark: false)).foregroundStyle(.black).padding(6).background(.white)
-        Image(nsImage: menuBarIcon(s.hosts, s.options, dark: true)).foregroundStyle(.white).padding(6).background(.black)
+        Image(nsImage: menuBarIcon(s.hosts, s.options, heat: s.heat, dark: false)).foregroundStyle(.black).padding(6).background(.white)
+        Image(nsImage: menuBarIcon(s.hosts, s.options, heat: s.heat, dark: true)).foregroundStyle(.white).padding(6).background(.black)
     }, "icon.png", scale: 4)
     let b = Banner()
     b.items = [.init(title: "Desktop and NAS are back online", body: ""), .init(title: "Desktop and NAS are offline", body: "No answer for over a minute.")]

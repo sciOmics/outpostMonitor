@@ -30,12 +30,15 @@ struct Drive: Identifiable, Equatable {
     var life: Int?
     var id: String { name }
 }
-/// "5 drives healthy · 34 to 41°C". Unhealthy ones are among the warnings.
+/// "5 drives healthy". Unhealthy ones are among the warnings.
 func driveSummary(_ d: [Drive]) -> String? {
-    let ok = d.filter { $0.trouble == nil }.count, t = d.compactMap(\.temp).map { Int($0) }
-    guard !d.isEmpty else { return nil }
-    let heat = t.min().map { lo in lo == t.max()! ? " · \(lo)°C" : " · \(lo) to \(t.max()!)°C" } ?? ""
-    return (ok == d.count ? "\(ok) drive\(ok == 1 ? "" : "s") healthy" : "\(ok) of \(d.count) drives healthy") + heat
+    let ok = d.filter { $0.trouble == nil }.count
+    return d.isEmpty ? nil : ok == d.count ? "\(ok) drive\(ok == 1 ? "" : "s") healthy" : "\(ok) of \(d.count) drives healthy"
+}
+/// The coolest and the hottest drive, or one temperature if they are the same.
+func driveTemps(_ d: [Drive]) -> [Double] {
+    let t = d.compactMap(\.temp).map { $0.rounded(.down) }
+    return Array(Set([t.min(), t.max()].compactMap { $0 })).sorted()
 }
 /// A service or job that ended with an error. `program` is for jobs without a name of their own.
 struct FailedService: Identifiable, Equatable { var name: String; var program: String?; var since: Double?; var id: String { name } }

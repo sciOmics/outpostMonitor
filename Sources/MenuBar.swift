@@ -71,6 +71,7 @@ struct MenuBarOptions {
     /// Columns of machines in the panel; 0 is automatic.
     var columns: Int { didSet { UserDefaults.standard.set(columns, forKey: "panelColumns") } }
     var place: NamePlace { didSet { UserDefaults.standard.set(place.rawValue, forKey: "menuBarNamePlace") } }
+    var nameHeat: NameHeat { didSet { UserDefaults.standard.set(nameHeat.rawValue, forKey: "menuBarNameHeat") } }
     /// Names shown in the menu bar instead of a machine's initial.
     var labels: [String: String] { didSet { UserDefaults.standard.set(labels, forKey: "menuBarLabels") } }
     /// Colors chosen in place of the usual ones, as "#RRGGBB".
@@ -92,6 +93,7 @@ struct MenuBarOptions {
         collapsed = Set(d.stringArray(forKey: "panelCollapsed") ?? [])
         columns = min(3, max(0, d.integer(forKey: "panelColumns")))
         place = d.string(forKey: "menuBarNamePlace").flatMap(NamePlace.init) ?? .beside
+        nameHeat = d.string(forKey: "menuBarNameHeat").flatMap(NameHeat.init) ?? .off
         labels = d.dictionary(forKey: "menuBarLabels") as? [String: String] ?? [:]
         colors = d.dictionary(forKey: "menuBarColors") as? [String: String] ?? [:]
         graphs = Self.load("menuBarMachineGraphs")
@@ -130,9 +132,9 @@ struct MenuBarOptions {
     }
 }
 
-/// Draws each shown machine's name and its graphs. Faded when offline.
-func menuBarIcon(_ hosts: [HostMonitor], _ options: MenuBarOptions, dark: Bool) -> NSImage {
-    let cells: [(letter: String, live: Bool, bars: [(Graph, Double, [Double])])] = hosts.filter { !options.hidden.contains($0.config.name) }.map { h in
+/// Draws each shown machine's name and its graphs. Faded when offline. `heat` is how hot a machine is.
+func menuBarIcon(_ hosts: [HostMonitor], _ options: MenuBarOptions, heat: (HostMonitor) -> Heat?, dark: Bool) -> NSImage {
+    let cells: [(letter: String, live: Bool, heat: Heat?, bars: [(Graph, Double, [Double])])] = hosts.filter { !options.hidden.contains($0.config.name) }.map { h in
         let live = h.status == .live
         let bars = Graph.allCases.filter { options.shows($0, h.config.name) }.compactMap { g -> (Graph, Double, [Double])? in
             // Offline machines keep the bars they had, so the icon does not change width.
@@ -140,7 +142,7 @@ func menuBarIcon(_ hosts: [HostMonitor], _ options: MenuBarOptions, dark: Bool) 
             let past = options.style == .lines && live ? h.recent.compactMap(g.value).map { min(1, max(0, $0)) } : []
             return g.value(s).map { (g, min(1, max(0, $0)), past) }
         }
-        return (options.label(h.config.name), live, bars)
+        return (options.label(h.config.name), live, live ? options.nameHeat.shows(heat(h)) : nil, bars)
     }
     // Always leave something to click.
     guard !cells.isEmpty else {
@@ -148,7 +150,7 @@ func menuBarIcon(_ hosts: [HostMonitor], _ options: MenuBarOptions, dark: Bool) 
         i.isTemplate = true
         return i
     }
-    let mono = options.color == .mono
+    let mono = options.color == .mono && cells.allSatisfy { $0.heat == nil }
     // Template images are tinted by macOS; colored ones must pick a readable text color here.
     let ink: NSColor = mono ? .black : dark ? .white : .black
     // Numbers fill the height, so there is no room for a name under them.
@@ -163,7 +165,7 @@ func menuBarIcon(_ hosts: [HostMonitor], _ options: MenuBarOptions, dark: Bool) 
         var x = gap / 2
         for (i, c) in cells.enumerated() {
             (c.letter as NSString).draw(at: NSPoint(x: under ? x + (widths[i] - names[i]) / 2 : x, y: under ? -0.25 : 2), withAttributes: [
-                .font: font, .foregroundColor: ink.withAlphaComponent(c.live ? 1 : 0.4)])
+                .font: font, .foregroundColor: c.heat?.nsColor(dark: dark) ?? ink.withAlphaComponent(c.live ? 1 : 0.4)])
             let start = under ? x + (widths[i] - graphs[i]) / 2 : x + names[i] + 2
             for (j, (graph, v, past)) in c.bars.enumerated() {
                 let left = start + Double(j) * options.style.width

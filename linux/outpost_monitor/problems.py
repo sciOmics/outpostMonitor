@@ -18,6 +18,12 @@ class Limit:
     hold: int       # seconds it must last: heat and memory come in short spikes, a full disk does not
     margin: int     # how far below the limit it must fall to count as over, so it cannot flicker
 
+    def heat(self, t, limit):
+        """How warm a temperature is, as the style for its text: "warning" from 80% of the limit, "error" at the
+        limit, where alerts start. A limit that is switched off still says what is hot, by its usual value."""
+        top = limit if limit > 0 else self.usual
+        return "error" if t >= top else "warning" if t >= top * 0.8 else "success"
+
     def values(self, s):
         """Every reading this limit applies to, with a name for it. Percentages are 0-100."""
         match self.key:

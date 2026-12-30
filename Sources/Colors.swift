@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import AppKit
+import SwiftUI
 
 /// A menu bar color that can be changed in Settings.
 enum ColorSlot: String, CaseIterable, Identifiable {
@@ -13,6 +13,19 @@ enum ColorSlot: String, CaseIterable, Identifiable {
         }
     }
     static func level(_ v: Double) -> ColorSlot { v >= 0.9 ? .critical : v >= 0.75 ? .high : .normal }
+}
+
+/// Colors for temperatures. The system's own are too pale to read as text on a light card.
+extension Heat {
+    func nsColor(dark: Bool) -> NSColor {
+        let (onLight, onDark) = switch self { case .cool: ("#1B7A38", "#32D74B"); case .warm: ("#B25000", "#FF9F0A"); case .hot: ("#C9201A", "#FF6961") }
+        return NSColor(hex: dark ? onDark : onLight)!
+    }
+    var color: Color { Color(nsColor: NSColor(name: nil) { nsColor(dark: $0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua) }) }
+}
+extension Alerts {
+    /// "67°C", colored by how close it is to this machine's limit.
+    func text(_ l: Limit, _ t: Double, _ machine: String) -> Text { Text(verbatim: "\(Int(t))°C").foregroundStyle(l.heat(t, limit: limit(l, machine)).color) }
 }
 
 extension NSColor {

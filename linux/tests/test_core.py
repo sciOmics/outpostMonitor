@@ -515,8 +515,9 @@ class Collector(unittest.TestCase):
         self.assertEqual(texts(*everything), ["6 security updates", "1 failed service"], "what changed comes back")
         s = model.Sample(arrays=[model.DiskArray("md1", "DEGRADED", True)])
         self.assertEqual((s.messages(), s.messages((), ["md1: DEGRADED"])), ([model.Message(["md1: DEGRADED"], "md1: DEGRADED", True)], []))
-        self.assertEqual(model.drive_summary([model.Drive("1", temp=34), model.Drive("2", trouble="FAILING", temp=41)]), "1 of 2 drives healthy · 34 to 41°C")
-        self.assertEqual((model.drive_summary([]), model.drive_summary([model.Drive("1", temp=34)])), (None, "1 drive healthy · 34°C"))
+        self.assertEqual(model.drive_summary([model.Drive("1", temp=34), model.Drive("2", trouble="FAILING", temp=41)]), "1 of 2 drives healthy")
+        self.assertEqual((model.drive_summary([]), model.drive_summary([model.Drive("1", temp=34)])), (None, "1 drive healthy"))
+        self.assertEqual([model.drive_temps([model.Drive(str(t), temp=t) for t in temps]) for temps in ([34.6, 41, None], [34, 34], [])], [[34, 41], [34], []])
 
     def test_macos(self):
         self.assertEqual(self.feed(["cpupct 37.5", "cores 10"])[0].cpu, 0.375)
@@ -779,6 +780,28 @@ class View(unittest.TestCase):
         self.settings.show_part("disk", "Desk", False)
         self.assertNotIn(("header", "Disk I/O"), [r[:2] for r in view.rows(self.host, self.settings)])
 
+    def test_temperature_colors(self):
+        def styles(key, *temps):
+            return [view.heat(key, t, self.host, self.settings)[1] for t in temps]
+        self.assertEqual(styles("cpuTemp", 75.9, 76, 94.9, 95), ["success", "warning", "warning", "error"])
+        self.assertEqual(styles("driveTemp", 47, 48, 60), ["success", "warning", "error"], "drives run cooler")
+        self.settings["alertLimits"] = {"Desk": {"cpuTemp": 60, "gpuTemp": 0}}
+        self.assertEqual(styles("cpuTemp", 47, 60) + styles("gpuTemp", 60, 87), ["success", "error", "success", "error"], "own limit, and one that is off")
+        self.host.sample.gpus = [model.GPU(0.1, 1, 2, 88)]
+        meters = {r[1]: r[3] for r in view.rows(self.host, self.settings) if r[0] == "meter"}
+        self.assertEqual((meters["CPU"], meters["GPU"]), (["4 cores", " · ", ("41°C", "success")], [("88°C", "error")]))
+
+    def test_name_heat(self):
+        def style(choice, cpu, gpu=None):
+            self.settings["menuBarNameHeat"], s = choice, self.host.sample
+            s.temp, s.gpus = cpu, [model.GPU(0, 0, 0, gpu)] if gpu else []
+            return view.cells([self.host], self.settings)[0][3]
+        self.assertEqual([style("off", 99), style("always", 50), style("warm", 50), style("warm", 50, 75), style("always", 95, 75), style("always", None)],
+                         [None, "success", None, "warning", "error", None])
+        style("always", 99)
+        self.host._fail(monitor.OFFLINE, "")
+        self.assertIsNone(view.name_heat(self.host, self.settings), "an old temperature says nothing")
+
     def test_expanded_card(self):
         self.host.sample.programs = [model.Program(f"p{i}", i / 100, 100 - i, i) for i in range(7)]
         self.host.sample.containers = [model.Container("a", "running", "Up"), model.Container("b", "exited", "Exited (0)")]
@@ -794,7 +817,7 @@ class View(unittest.TestCase):
         s.drives, s.upkeep = [model.Drive("Drive 1", temp=30, trouble="FAILING")], model.Upkeep(security=1)
         rows = view.rows(self.host, self.settings, expanded=True)
         self.assertIn(("message", ("Drive 1: FAILING", True, ("Drive 1: FAILING",))), rows)
-        self.assertIn(("note", "", "0 of 1 drives healthy · 30°C"), rows)
+        self.assertIn(("note", "", ["0 of 1 drives healthy", " · ", ("30°C", "success")]), rows)
         self.assertEqual([m.text for m in view.messages(self.host, self.settings)], ["Drive 1: FAILING", "1 security update"])
         self.assertTrue(view.available("upkeep", s) and not view.available("upkeep", model.Sample()))
         self.settings.show_part("upkeep", "Desk", False)
@@ -805,16 +828,16 @@ class View(unittest.TestCase):
 
     def test_health(self):
         self.host.sample.upkeep = model.Upkeep(["a", "b"], 3, 0, [model.FailedService("x", since=5), model.FailedService("run-1", "sh", 9)])
-        restart, updates, failed = view.health(self.host)
+        restart, updates, failed = view.health(self.host, self.settings)
         self.assertEqual(restart[1], [(False, "Needed, for a, b", None)])
         self.assertEqual(updates[1], [(True, "3 waiting, 0 of them for security", None)])
         self.assertEqual(failed[1], [(False, "run-1 (sh)", 9), (False, "x", 5)], "newest first")
         self.host.config.snmp = "nas"
         self.host.sample.drives = [model.Drive("Drive 1", "HD", None, 30, 2), model.Drive("Drive 2", "SSD", "FAILING", life=90)]
         self.host.sample.arrays = [model.DiskArray("Volume 1")]
-        dsm, drives, raid = view.health(self.host)
+        dsm, drives, raid = view.health(self.host, self.settings)
         self.assertTrue(dsm[1][0][0])
-        self.assertEqual(drives[3][1:], [[("Drive 1  HD", ""), ("Healthy", ""), ("30°C", ""), ("2", "warning"), ("–", "")],
+        self.assertEqual(drives[3][1:], [[("Drive 1  HD", ""), ("Healthy", ""), ("30°C", "success"), ("2", "warning"), ("–", "")],
                                          [("Drive 2  SSD", ""), ("FAILING", "error"), ("–", ""), ("–", ""), ("90%", "")]])
         self.assertEqual(raid[1], [(True, "Volume 1: healthy", None)])
 
@@ -839,16 +862,16 @@ class View(unittest.TestCase):
         self.assertEqual([view.columns(n, self.settings) for n in (1, 2, 9)], [1, 2, 3])
 
     def test_summary(self):
-        self.assertEqual(view.summary(self.host), "4 cores · CPU 50% · memory 50 B of 100 B · 41°C · up 0h 0m")
+        self.assertEqual(view.plain(view.summary(self.host, self.settings)), "4 cores · CPU 50% · memory 50 B of 100 B · 41°C · up 0h 0m")
         self.host._fail(monitor.OFFLINE, "no route")
-        self.assertEqual(view.summary(self.host), "Offline: no route")
+        self.assertEqual(view.summary(self.host, self.settings), "Offline: no route")
 
     def test_top_bar(self):
         def cells():
             return view.cells([self.host], self.settings)
-        self.assertEqual(cells(), [("D", True, [("cpu", 0.5, []), ("memory", 0.5, []), ("disk", 0.8, [])])])
+        self.assertEqual(cells(), [("D", True, [("cpu", 0.5, []), ("memory", 0.5, []), ("disk", 0.8, [])], None)])
         self.host._fail(monitor.OFFLINE, "")
-        self.assertEqual(cells(), [("D", False, [("cpu", 0.5, []), ("memory", 0.5, []), ("disk", 0.8, [])])], "same width when offline")
+        self.assertEqual(cells(), [("D", False, [("cpu", 0.5, []), ("memory", 0.5, []), ("disk", 0.8, [])], None)], "same width when offline")
         self.settings.toggle("menuBarHidden", "Desk", True)
         self.assertEqual(cells(), [])
 
@@ -877,6 +900,9 @@ class View(unittest.TestCase):
             before = fills(coloring)
             self.settings.set_color(slot, "#123456")
             self.assertNotEqual(fills(coloring), before, "an own color is used")
+        self.settings["menuBarNameHeat"], before = "always", fills("graph")
+        self.host.sample.temp = 99
+        self.assertNotEqual(fills("graph"), before, "a hot machine's name changes color")
         self.assertNotIn("#000", icon.svg([], self.settings).decode())
 
 

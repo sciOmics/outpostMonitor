@@ -6,7 +6,7 @@ from .newmachine import rename_problem
 from .panel import box, label, switch
 from .problems import LIMITS
 from .store import LONGEST_LABEL
-from .view import CLICKS, COLORS, GRAPHS, LEVELS, PARTS, PLACES, STYLES, available, color
+from .view import CLICKS, COLORS, GRAPHS, LEVELS, NAME_HEAT, PARTS, PLACES, STYLES, available, color
 
 
 class Options(Adw.Window):
@@ -33,6 +33,7 @@ class Options(Adw.Window):
             place.set_subtitle("Always beside numbers" if numbers else "")
         style.connect("notify::selected", fits)
         fits()
+        look.add(self._choice("Color names by temperature", "menuBarNameHeat", NAME_HEAT))
         coloring = self._choice("Color", "menuBarColor", COLORS)
         coloring.connect("notify::selected", lambda *_: self.show_colors())
         look.add(coloring)

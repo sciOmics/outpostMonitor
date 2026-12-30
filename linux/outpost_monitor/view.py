@@ -3,8 +3,9 @@
 import math
 import re
 
-from .model import drive_summary
+from .model import drive_summary, drive_temps
 from .monitor import CONNECTING, DENIED, LIVE, NEEDS_SETUP, OFFLINE
+from .problems import LIMITS
 
 GRAPHS = {  # key: title, short name, color
     "cpu": ("CPU", "CPU", "#3584e4"), "memory": ("Memory", "MEM", "#33d17a"), "gpu": ("GPU", "GPU", "#b45bd9"),
@@ -13,8 +14,10 @@ GRAPHS = {  # key: title, short name, color
 PARTS = {**{k: g[:2] for k, g in GRAPHS.items()}, "network": ("Network and load", "NET"), "upkeep": ("Health and upkeep", "HLT")}
 STYLES = {"bars": ("Bars", 5), "lines": ("Lines", 25), "numbers": ("Numbers", 27)}  # title, width of each graph
 PLACES = {"beside": "Beside graphs", "under": "Under graphs"}
+NAME_HEAT = {"off": "Off", "always": "Always", "warm": "Only when warm or hot"}  # names colored by temperature
 CLICKS = {"window": "Opens its window", "expand": "Expands its card"}
 COLORS = {"mono": "None", "graph": "By graph", "load": "By level"}
+HEAT = {"success": ("#1b7a38", "#33d17a"), "warning": ("#b25000", "#ff9f0a"), "error": ("#c9201a", "#ff6961")}  # on light, on dark
 LEVELS = {"normal": "#33d17a", "high": "#ff7800", "critical": "#ed333b"}
 
 
@@ -35,6 +38,26 @@ def percent(v):
 def duration(seconds):
     m = int(seconds) // 60
     return f"{m // 1440}d {m % 1440 // 60}h" if m >= 1440 else f"{m // 60}h {m % 60}m"
+
+
+def heat(key, t, host, settings):
+    """A temperature and the style for it, by how close it is to this machine's limit. See Limit.heat."""
+    limit = next(x for x in LIMITS if x.key == key)
+    return f"{int(t)}°C", limit.heat(t, settings.limit(limit, host.config.name))
+
+
+def name_heat(host, settings):
+    """The style of a machine's name in the top bar, or None: the worst of its CPU, GPU and drives, each by its own limit."""
+    choice = settings["menuBarNameHeat"]
+    if choice not in ("always", "warm") or host.status != LIVE or not host.sample:
+        return None
+    found = {limit.heat(t, settings.limit(limit, host.config.name)) for limit in LIMITS if limit.unit == "°C" for _, t in limit.values(host.sample)}
+    return next((h for h in ("error", "warning", "success") if h in found and not (h == "success" and choice == "warm")), None)
+
+
+def plain(text):
+    """Text is a string, or a list of strings and (string, style)."""
+    return text if isinstance(text, str) else "".join(t if isinstance(t, str) else t[0] for t in text)
 
 
 def level(v):
@@ -79,15 +102,14 @@ def trouble(host, settings):
     return {OFFLINE: "Offline", DENIED: "Can't connect", NEEDS_SETUP: "Needs its login"}.get(host.status, "")
 
 
-def summary(host):
-    """The first line of a machine's window."""
+def summary(host, settings):
+    """The first line of a machine's window, as text for `plain`."""
     s = host.sample
     if host.status != LIVE or not s:
         return {CONNECTING: "Connecting…", LIVE: "Connected", NEEDS_SETUP: "Needs its SNMP login",
                 OFFLINE: f"Offline: {host.message}"}.get(host.status, host.message)
-    parts = [f"{s.cores} cores", f"CPU {percent(s.cpu)}", f"memory {bytes_text(s.mem_total - s.mem_avail)} of {bytes_text(s.mem_total)}",
-             None if s.temp is None else f"{int(s.temp)}°C", f"up {duration(s.uptime)}"]
-    return " · ".join(p for p in parts if p)
+    start = [f"{s.cores} cores", f"CPU {percent(s.cpu)}", f"memory {bytes_text(s.mem_total - s.mem_avail)} of {bytes_text(s.mem_total)}"]
+    return [" · ".join(start), *([] if s.temp is None else [" · ", heat("cpuTemp", s.temp, host, settings)]), f" · up {duration(s.uptime)}"]
 
 
 def programs(s, order):
@@ -109,9 +131,9 @@ def containers(s, order="state"):
     return sorted(ranked, key=key)
 
 
-def health(host):
+def health(host, settings):
     """The Health tab: (title, lines, note, table). A line is (is it well? or None, text, since when or None);
-    a table has a row of titles first, and marks its cells as "error", "warning" or ""."""
+    a table has a row of titles first, and marks its cells as "error", "warning", "success" or ""."""
     s, out = host.sample, []
     u = s.upkeep
     if u and host.config.snmp is not None:
@@ -131,7 +153,7 @@ def health(host):
         table = [[(t, "") for t in ["Drive", "Health", "Temperature", "Bad sectors"] + ["Life left"] * life]]
         for d in s.drives:
             table.append([(f"{d.name}  {d.model}".strip(), ""), (d.trouble or "Healthy", "error" if d.trouble else ""),
-                          ("–" if d.temp is None else f"{int(d.temp)}°C", ""),
+                          ("–", "") if d.temp is None else heat("driveTemp", d.temp, host, settings),
                           ("–" if d.bad_sectors is None else str(d.bad_sectors), "warning" if d.bad_sectors else "")]
                          + [("–" if d.life is None else f"{d.life}%", "")] * life)
         out.append(("Drives", [], "", table))
@@ -140,13 +162,16 @@ def health(host):
     return out
 
 
-def _details(s, said, upkeep):
+def _details(host, settings, said, upkeep):
     """The short version of the machine's window, for an expanded card."""
+    s = host.sample
+
     def top(order, text):
         return [(p.name if p.count == 1 else f"{p.name} ×{p.count}", text(p)) for p in programs(s, order)[:5]]
     out = [("line", "")] + [("message", (m.text, m.urgent, tuple(m.keys))) for m in said]
     if upkeep and s.drives:
-        out.append(("note", "", drive_summary(s.drives)))
+        temps = [heat("driveTemp", t, host, settings) for t in drive_temps(s.drives)]
+        out.append(("note", "", [drive_summary(s.drives), *[x for t, before in zip(temps, (" · ", " to ")) for x in (before, t)]]))
     if s.programs:
         out.append(("lists", ("Most CPU", "Most memory"), [top("cpu", lambda p: f"{p.cpu * 100:.1f}%"), top("memory", lambda p: bytes_text(p.memory))]))
         if s.gpu_programs:
@@ -160,21 +185,22 @@ def rows(host, settings, expanded=False):
     """The lines of a live machine's card. The first two entries of each identify it, the rest changes:
     ("spark", name, values, top) ("meter", name, value, detail, warns)
     ("header", name, detail) ("drives", names, [(busy, tooltip)]) ("footer", "", left, right)
-    and in an expanded card ("line", "") ("message", (text, urgent, keys)) ("note", "", text) ("lists", titles, [[(name, value)]]) ("more", "", text)"""
+    and in an expanded card ("line", "") ("message", (text, urgent, keys)) ("note", "", text) ("lists", titles, [[(name, value)]]) ("more", "", text)
+    A detail or a note can be text for `plain`."""
     s = host.sample
 
     def shows(part):
         return settings.shows_part(part, host.config.name)
     out = []
     if shows("cpu"):
-        temp = "" if s.temp is None else f" · {int(s.temp)}°C"
+        temp = [] if s.temp is None else [" · ", heat("cpuTemp", s.temp, host, settings)]
         out.append(("spark", "CPU", host.cpu_history, 1.0))
-        out.append(("meter", "CPU", s.cpu, f"{s.cores} cores{temp}", True))
+        out.append(("meter", "CPU", s.cpu, [f"{s.cores} cores", *temp], True))
     if shows("memory"):
         out.append(("meter", "Memory", s.mem_fraction,
                     f"{bytes_text(s.mem_total - s.mem_avail)} / {bytes_text(s.mem_total)}", True))
     for g in s.gpus if shows("gpu") else []:
-        out.append(("meter", "GPU", g.util, f"{int(g.temp)}°C", False))
+        out.append(("meter", "GPU", g.util, [heat("gpuTemp", g.temp, host, settings)], False))
         out.append(("meter", "GPU mem", g.mem_used / g.mem_total if g.mem_total > 0 else 0.0,
                     f"{bytes_text(g.mem_used)} / {bytes_text(g.mem_total)}", True))
     for d in s.disks if shows("space") else []:
@@ -192,7 +218,7 @@ def rows(host, settings, expanded=False):
                 (d.busy, f"{d.name}: read {bytes_text(d.read)}/s, write {bytes_text(d.write)}/s") for d in s.drive_io]))
     if shows("network"):
         out.append(("footer", "", f"↓ {bytes_text(s.rx)}/s   ↑ {bytes_text(s.tx)}/s", f"load {s.load}"))
-    return out + (_details(s, messages(host, settings), shows("upkeep")) if expanded else [])
+    return out + (_details(host, settings, messages(host, settings), shows("upkeep")) if expanded else [])
 
 
 def graph_value(graph, s):
@@ -221,7 +247,7 @@ def _clamp(v):
 
 
 def cells(hosts, settings):
-    """The top bar: each shown machine as (name, live, [(graph, value, past values)])."""
+    """The top bar: each shown machine as (name, live, [(graph, value, past values)], style of the name)."""
     out = []
     for h in hosts:
         if h.config.name in settings["menuBarHidden"]:
@@ -242,7 +268,7 @@ def cells(hosts, settings):
             if settings["menuBarStyle"] == "lines" and live:
                 past = [_clamp(p) for p in (graph_value(g, s) for s in h.recent) if p is not None]
             bars.append((g, _clamp(v), past))
-        out.append((settings.label(h.config.name), live, bars))
+        out.append((settings.label(h.config.name), live, bars, name_heat(h, settings)))
     return out
 
 

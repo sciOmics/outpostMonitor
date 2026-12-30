@@ -6,12 +6,12 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Adw, Gdk, Gio, Gtk, Pango  # noqa: E402
+from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango  # noqa: E402
 
 from .icon import rgb, rounded  # noqa: E402
 from .monitor import CONNECTING, DENIED, HISTORY, LIVE, NEEDS_SETUP, OFFLINE  # noqa: E402
 from .snmp import Credentials  # noqa: E402
-from .view import LEVELS, card_columns, columns, duration, level, messages, percent, points, rows, trouble  # noqa: E402
+from .view import HEAT, LEVELS, card_columns, columns, duration, level, messages, percent, points, rows, trouble  # noqa: E402
 
 CSS = """
 .outpost { font-size: 0.85em; }
@@ -34,6 +34,19 @@ def label(text="", *classes, x=0.0, wrap=False, **properties):
         w.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
         w.set_max_width_chars(40)  # wrap instead of widening the window
     return w
+
+
+def set_text(label, text):
+    """Shows text as described at view.plain, with its colors. For labels that are otherwise dim."""
+    if isinstance(text, str):
+        label.add_css_class("dim-label")
+        label.set_text(text)
+        return
+    # That style would fade the colors too, so here only the text around them is faded.
+    label.remove_css_class("dim-label")
+    dark = Adw.StyleManager.get_default().get_dark()
+    label.set_markup("".join(f'<span alpha="55%">{GLib.markup_escape_text(t)}</span>' if isinstance(t, str) else
+                             f'<span foreground="{HEAT[t[1]][dark]}">{GLib.markup_escape_text(t[0])}</span>' for t in text))
 
 
 def box(*children, vertical=False, spacing=6, **properties):
@@ -134,7 +147,7 @@ class NoteRow(Gtk.Label):
         super().__init__(xalign=0, css_classes=["dim-label", "numeric"], ellipsize=Pango.EllipsizeMode.END)
 
     def show(self, text):
-        self.set_text(text)
+        set_text(self, text)
 
 
 class SparkRow(Spark):
@@ -155,7 +168,7 @@ class MeterRow(Gtk.Box):
         self.bar.warns = warns
         self.bar.set(value)
         self.percent.set_text(percent(value))
-        self.detail.set_text(detail)
+        set_text(self.detail, detail)
 
 
 class HeaderRow(Gtk.Box):
