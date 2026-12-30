@@ -69,6 +69,7 @@ struct HostCard: View {
     let options: MenuBarOptions
     @Binding var expanded: Set<String>
     @Binding var collapsed: Set<String>
+    @Binding var dismissed: [String: Set<String>]
     /// Every machine, for collapsing them all at once.
     let names: [String]
     private var isCollapsed: Bool { collapsed.contains(host.config.name) }
@@ -79,7 +80,7 @@ struct HostCard: View {
     /// What a collapsed machine still says when something is wrong.
     private var trouble: String? {
         switch host.status {
-        case .live: host.warnings.first
+        case .live: messages.first { $0.urgent }?.text
         case .connecting: nil
         case .offline: "Offline"
         case .denied: "Can't connect"
@@ -136,9 +137,11 @@ struct HostCard: View {
         .background(RoundedRectangle(cornerRadius: 8).fill(.primary.opacity(0.05)))
     }
 
+    private var messages: [Message] { host.messages(dismissed[host.config.name]).filter { $0.urgent || shows(.upkeep) } }
+
     /// Red for something wrong, orange for something to do. What it is appears on hover, and below when the card is open.
     @ViewBuilder private var marks: some View {
-        let w = host.warnings, n = shows(.upkeep) ? host.sample?.upkeep?.notes ?? [] : []
+        let w = messages.filter(\.urgent).map(\.text), n = messages.filter { !$0.urgent }.map(\.text)
         if !w.isEmpty { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.red).help(w.joined(separator: "\n")).accessibilityLabel("Warning: \(w.joined(separator: ", "))") }
         if !n.isEmpty { Image(systemName: "wrench.adjustable.fill").foregroundStyle(.orange).help(n.joined(separator: "\n")).accessibilityLabel("To do: \(n.joined(separator: ", "))") }
     }
@@ -234,11 +237,8 @@ struct HostCard: View {
     }
 
     @ViewBuilder private func stats(_ s: Sample) -> some View {
-        ForEach(host.warnings, id: \.self) { Text($0).foregroundStyle(.red).fontWeight(.medium) }
+        MessageList(messages: messages) { dismissed[host.config.name, default: []].formUnion($0) }
         if shows(.upkeep) {
-            if let n = s.upkeep?.notes, !n.isEmpty {
-                Text(n.joined(separator: " · ")).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
-            }
             if let d = driveSummary(s.drives) { Text(d).foregroundStyle(.secondary) }
         }
         if shows(.cpu) {
@@ -270,6 +270,28 @@ struct HostCard: View {
     }
 }
 
+/// Messages about a machine, each with an x. Those that are not urgent share a line if they fit.
+struct MessageList: View {
+    let messages: [Message], dismiss: ([String]) -> Void
+    private func line(_ m: Message) -> some View {
+        HStack(spacing: 3) {
+            Text(m.text).foregroundStyle(m.urgent ? .red : .orange).fontWeight(m.urgent ? .medium : .regular)
+            Button { dismiss(m.keys) } label: { Image(systemName: "xmark").font(.system(size: 8, weight: .semibold)).foregroundStyle(.secondary).frame(width: 14, height: 14).contentShape(Rectangle()) }
+                .buttonStyle(.plain).help("Dismiss until it changes").accessibilityLabel("Dismiss: \(m.text)")
+        }
+    }
+    var body: some View {
+        let todo = messages.filter { !$0.urgent }
+        ForEach(messages.filter(\.urgent)) { line($0) }
+        if !todo.isEmpty {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) { ForEach(todo) { line($0).fixedSize() } }
+                VStack(alignment: .leading, spacing: 2) { ForEach(todo) { line($0) } }
+            }
+        }
+    }
+}
+
 struct Tight: LabelStyle { func makeBody(configuration c: Configuration) -> some View { HStack(alignment: .firstTextBaseline, spacing: 4) { c.icon; c.title } } }
 
 /// The machines' cards, dealt out over columns.
@@ -283,7 +305,7 @@ struct Cards: View {
         HStack(alignment: .top, spacing: 8) {
             ForEach(0..<columns, id: \.self) { c in
                 VStack(spacing: 8) {
-                    ForEach(Array(store.hosts.enumerated()).filter { place[$0.offset] == c }.map(\.element)) { HostCard(host: $0, options: store.options, expanded: $store.expanded, collapsed: $store.options.collapsed, names: store.hosts.map(\.config.name)) }
+                    ForEach(Array(store.hosts.enumerated()).filter { place[$0.offset] == c }.map(\.element)) { HostCard(host: $0, options: store.options, expanded: $store.expanded, collapsed: $store.options.collapsed, dismissed: $store.dismissed, names: store.hosts.map(\.config.name)) }
                 }.frame(width: width).frame(maxWidth: .infinity)
             }
         }

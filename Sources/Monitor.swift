@@ -11,8 +11,8 @@ final class HostMonitor: ObservableObject, Identifiable {
     @Published var status = Status.connecting
     @Published var sample: Sample?
     /// Limits it is over, and containers that stopped. Set by `Alerts`, so they show for as long as the alert lasts.
-    @Published var problems: [String] = []
-    var warnings: [String] { (sample?.warnings ?? []) + problems }
+    @Published var problems: [Message] = []
+    func messages(_ dismissed: Set<String>?) -> [Message] { sample?.messages(problems, dismissed: dismissed ?? []) ?? [] }
     @Published var cpuHistory: [Double] = []
     @Published var ioHistory: [Double] = []
     /// What is typed into the SNMP form; cleared once saved.
@@ -215,6 +215,16 @@ final class Store: ObservableObject {
     @Published var table = Table.menuBar
     /// Machines whose cards are expanded in the panel.
     @Published var expanded: Set<String> = []
+    /// Messages that were dismissed, by machine: the `keys` of `Message`.
+    @Published var dismissed = (UserDefaults.standard.dictionary(forKey: "dismissedMessages") as? [String: [String]] ?? [:]).mapValues { Set($0) } {
+        didSet { UserDefaults.standard.set(dismissed.mapValues { $0.sorted() }, forKey: "dismissedMessages") }
+    }
+    /// Forgets dismissed messages that no longer apply, so they are shown if they come up again.
+    private func forgetDismissed(_ h: HostMonitor) {
+        guard let d = dismissed[h.config.name], let s = h.sample else { return }
+        let left = d.intersection(s.messages(h.problems).flatMap(\.keys))
+        if left != d { dismissed[h.config.name] = left.isEmpty ? nil : left }
+    }
     /// Whether the pinned panel stays in front of other windows.
     @Published var pinInFront = UserDefaults.standard.object(forKey: "panelInFront") as? Bool ?? true {
         didSet { UserDefaults.standard.set(pinInFront, forKey: "panelInFront"); let on = pinInFront; MainActor.assumeIsolated { Windows.shared.keepInFront(on) } }
@@ -297,7 +307,7 @@ final class Store: ObservableObject {
 
     private func connect(_ h: HostMonitor) {
         h.onChange = { [weak self] in self?.redrawIcon() }
-        h.onSample = { [weak self] s in if let self, !Self.testing, self.keepDays > 0 { self.history?.add(h.config.name, s) } }
+        h.onSample = { [weak self] s in self?.forgetDismissed(h); if let self, !Self.testing, self.keepDays > 0 { self.history?.add(h.config.name, s) } }
         h.start()
     }
 
@@ -340,7 +350,7 @@ final class Store: ObservableObject {
     }
 
     private func carry(_ old: String, _ new: String) {
-        options.rename(old, new); expanded.rename(old, new); alerts.rename(old, new); history?.rename(old, new)
+        options.rename(old, new); dismissed.rename(old, new); expanded.rename(old, new); alerts.rename(old, new); history?.rename(old, new)
         MainActor.assumeIsolated { Windows.shared.renamed(old, new) }
     }
 

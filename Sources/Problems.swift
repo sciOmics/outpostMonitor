@@ -111,9 +111,9 @@ struct ServiceWatch {
 
 enum Problems {
     /// What the panel should say besides `Sample.warnings` and the upkeep notes: limits, and containers that stopped.
-    static func toShow(_ conditions: [Condition], going: Set<String>) -> [String] {
+    static func toShow(_ conditions: [Condition], going: Set<String>) -> [Message] {
         conditions.filter { c in going.contains(c.key) && (Limit.allCases.contains { c.key.hasPrefix($0.rawValue + " ") } || c.key.hasPrefix("container ") && c.title.hasSuffix(" stopped")) }
-            .map { $0.title.prefix(1).uppercased() + $0.title.dropFirst() }
+            .map { Message(keys: [$0.key], text: $0.title.prefix(1).uppercased() + $0.title.dropFirst(), urgent: true) }
     }
     static func conditions(_ s: Sample, limits: (Limit) -> Int, health: Bool, containers: inout ContainerWatch, services: inout ServiceWatch) -> [Condition] {
         var out = Limit.allCases.flatMap { l -> [Condition] in

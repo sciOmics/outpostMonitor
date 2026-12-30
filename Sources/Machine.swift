@@ -73,7 +73,7 @@ struct MachineView: View {
 
 struct MachineDetail: View {
     @ObservedObject var host: HostMonitor
-    let store: Store
+    @ObservedObject var store: Store
     @ObservedObject var model: MachineModel
 
     private var tabs: [MachineModel.Tab] {
@@ -96,7 +96,9 @@ struct MachineDetail: View {
                 Spacer()
                 if host.config.ssh != nil { Button("Open terminal") { Windows.shared.terminal(host.config) } }
             }
-            ForEach(host.warnings, id: \.self) { Text($0).foregroundStyle(.red).fontWeight(.medium) }
+            let name = host.config.name, dismissed = store.dismissed[name] ?? []
+            MessageList(messages: host.messages(dismissed)) { store.dismissed[name, default: []].formUnion($0) }
+            if !dismissed.isEmpty { Button("Show dismissed messages again") { store.dismissed[name] = nil }.buttonStyle(.link).font(.system(size: 11)) }
             Picker("Show", selection: Binding(get: { tab }, set: { model.tab = $0 })) { ForEach(tabs) { Text($0.rawValue).tag($0) } }
                 .pickerStyle(.segmented).labelsHidden().fixedSize()
             switch tab {

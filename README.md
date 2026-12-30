@@ -72,6 +72,8 @@ still only reads: what you type there goes straight to the machine. It uses the 
 
 A red triangle beside a name means something is wrong, such as a limit it is over or a failing drive. An
 orange wrench means there is something to do, such as a restart. Point at one to see what.
+The x beside a message hides it, only in Outpost, until it changes: another failed service, for example,
+or a limit that is crossed again. A machine's window can show the hidden ones again. Alerts are not affected.
 
 The arrow to the left of a machine collapses it to just its name, which still tells you if something is
 wrong. Hold Option to collapse or expand all of them.

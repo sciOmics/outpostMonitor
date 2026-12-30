@@ -79,7 +79,7 @@ enum Demo {
                 return s
             },
         ]
-        all[0].problems = ["GPU is at 88°C"]
+        all[0].problems = [Message(keys: ["gpuTemp GPU"], text: "GPU is at 88°C", urgent: true)]
         return all
     }
 }

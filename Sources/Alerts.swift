@@ -79,7 +79,7 @@ final class Alerts: NSObject, ObservableObject, UNUserNotificationCenterDelegate
     private var problems = ProblemTracker(), watches: [String: ContainerWatch] = [:], services: [String: ServiceWatch] = [:]
     private var statuses: () -> [String: Bool] = { [:] }, samples: () -> [String: Sample] = { [:] }
     /// Called with what the panel should say about a machine, such as a limit it is over.
-    var show: (_ machine: String, _ problems: [String]) -> Void = { _, _ in }
+    var show: (_ machine: String, _ problems: [Message]) -> Void = { _, _ in }
     /// Called for every event, also when no alert is sent for it.
     var log: (_ machine: String, _ text: String) -> Void = { _, _ in }
 

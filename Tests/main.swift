@@ -67,6 +67,14 @@ check("old container use is not shown", look("@begin\nuptime 240 1\n@end").conta
 check("drives in a few words", driveSummary([Drive(name: "1", temp: 34), Drive(name: "2", trouble: "FAILING", temp: 41)]) == "1 of 2 drives healthy · 34 to 41°C" && driveSummary([]) == nil)
 check("drive health", SynologyReader.driveTrouble(status: 1, health: 1) == nil && SynologyReader.driveTrouble(status: 3, health: nil) == nil && SynologyReader.driveTrouble(status: 1, health: 4) == "FAILING" && SynologyReader.driveTrouble(status: 5, health: nil) == "CRASHED")
 
+do {
+    let f = kept.upkeep!.messages([])[2].keys, one = kept.upkeep!.messages([f[0]]).map(\.text)
+    check("dismissing one failure leaves the other", one == ["Restart needed", "5 security updates", "1 failed service"], one)
+    check("dismissing all of a message hides it", kept.upkeep!.messages(Set(f)).map(\.text) == ["Restart needed", "5 security updates"])
+    var more = kept.upkeep!; more.security = 6; more.failed!.append(FailedService(name: "new.service", since: 7))
+    check("what changed comes back", more.messages(Set(kept.upkeep!.messages([]).flatMap(\.keys))).map(\.text) == ["6 security updates", "1 failed service"])
+    check("a dismissed fault stays away", linux.messages([], dismissed: ["md1: DEGRADED"]).isEmpty && linux.messages([]).map(\.urgent) == [true])
+}
 check("software RAID", linux.warnings == ["md1: DEGRADED"], linux.warnings)
 
 // The terminal script, run with a tool that prints its arguments.
@@ -167,8 +175,8 @@ check("cooling down is announced", run(1100, 1400, at(temp: 70)) == ["pc: CPU is
 check("sleep does not count", run(1400, 1500, at(temp: 95)) + run(9000, 9100, at(temp: 95)) == [])
 do {
     var tr = ProblemTracker(), w = ContainerWatch(), sv = ServiceWatch()
-    func shown(_ from: Int, _ to: Int, _ s: Sample) -> [String] {
-        var out: [String] = []
+    func shown(_ from: Int, _ to: Int, _ s: Sample) -> [Message] {
+        var out: [Message] = []
         for now in stride(from: from, to: to, by: 5) {
             let c = Problems.conditions(s, limits: { $0 == .cpuTemp ? 90 : 0 }, health: true, containers: &w, services: &sv)
             _ = tr.tick(Double(now), ["pc": c]); out = Problems.toShow(c, going: tr.going("pc"))
@@ -178,9 +186,9 @@ do {
     let web = Container(name: "web", state: "running", status: "Up"), bad = [DiskArray(name: "Pool 1", state: "DEGRADED", fault: true)]
     check("a limit is marked only once it is announced", shown(0, 100, at(temp: 95, containers: [web])) == [])
     let hot = shown(100, 300, at(temp: 96, containers: [web], arrays: bad))
-    check("and not what the panel says already", hot == ["CPU is at 96°C"], hot)
+    check("and not what the panel says already", hot.map(\.text) == ["CPU is at 96°C"], hot)
     let stopped = shown(300, 700, at(containers: [Container(name: "web", state: "exited", status: "Exited (1)")]))
-    check("a container that stopped is marked, heat is over", stopped == ["Container web stopped"], stopped)
+    check("a container that stopped is marked, heat is over", stopped.map(\.text) == ["Container web stopped"], stopped)
 }
 check("limit 0 is off", run(9100, 9600, at(temp: 99), limit: 0) == [])
 let bad = [DiskArray(name: "Pool 1", state: "DEGRADED", fault: true)]

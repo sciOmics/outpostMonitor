@@ -39,6 +39,10 @@ func driveSummary(_ d: [Drive]) -> String? {
 }
 /// A service or job that ended with an error. `program` is for jobs without a name of their own.
 struct FailedService: Identifiable, Equatable { var name: String; var program: String?; var since: Double?; var id: String { name } }
+/// Something the panel says about a machine. `keys` name what it is about and its state, so that a
+/// message that was dismissed comes back when that changes.
+struct Message: Equatable, Identifiable { var keys: [String]; var text: String; var urgent = false; var id: String { text } }
+
 /// What the machine itself says needs doing. Nothing here is urgent enough for an alert, except a service that fails.
 struct Upkeep: Equatable {
     /// The packages that ask for a restart; nil when none is needed.
@@ -47,9 +51,17 @@ struct Upkeep: Equatable {
     var failed: [FailedService]?
     /// A new version of the NAS's own system.
     var system = false
-    var notes: [String] {
-        func count(_ n: Int, _ s: String) -> String? { n == 0 ? nil : "\(n) \(s)\(n == 1 ? "" : "s")" }
-        return [restart != nil ? "Restart needed" : nil, count(security, "security update"), count(failed?.count ?? 0, "failed service"), system ? "DSM update ready" : nil].compactMap { $0 }
+    var notes: [String] { messages([]).map(\.text) }
+    func messages(_ dismissed: Set<String>) -> [Message] {
+        func count(_ n: Int, _ s: String) -> String { "\(n) \(s)\(n == 1 ? "" : "s")" }
+        var out: [Message] = []
+        if let restart { out.append(Message(keys: ["restart " + restart.joined(separator: " ")], text: "Restart needed")) }
+        if security > 0 { out.append(Message(keys: ["security \(security)"], text: count(security, "security update"))) }
+        // Each has a key of its own, so that one more failure does not bring back the others.
+        let f = (failed ?? []).map { "failed \($0.name) \($0.since ?? 0)" }.filter { !dismissed.contains($0) }
+        if !f.isEmpty { out.append(Message(keys: f, text: count(f.count, "failed service"))) }
+        if system { out.append(Message(keys: ["dsm"], text: "DSM update ready")) }
+        return out.filter { !dismissed.isSuperset(of: $0.keys) }
     }
 }
 
@@ -66,8 +78,14 @@ struct Sample {
     var volumeIO: [DiskIO] = [], driveIO: [DiskIO] = [], arrays: [DiskArray] = []
     var programs: [Program] = [], gpuPrograms: [Program] = [], containers: [Container] = []
     var drives: [Drive] = [], upkeep: Upkeep?
-    var warnings: [String] {
-        arrays.compactMap { a in a.state.map { "\(a.name): \($0)" } } + drives.compactMap { d in d.trouble.map { "\(d.name): \($0)" } } + containers.compactMap { c in c.trouble.map { "Container \(c.name): \($0)" } }
+    var warnings: [String] { alarms.map(\.text) }
+    var alarms: [Message] {
+        arrays.compactMap { a in a.state.map { Self.alarm("\(a.name): \($0)") } } + drives.compactMap { d in d.trouble.map { Self.alarm("\(d.name): \($0)") } } + containers.compactMap { c in c.trouble.map { Self.alarm("Container \(c.name): \($0)") } }
+    }
+    private static func alarm(_ s: String) -> Message { Message(keys: [s], text: s, urgent: true) }
+    /// Everything there is to say, without what was dismissed.
+    func messages(_ problems: [Message], dismissed: Set<String> = []) -> [Message] {
+        (alarms + problems).filter { !dismissed.isSuperset(of: $0.keys) } + (upkeep?.messages(dismissed) ?? [])
     }
     var ioTotal: Double? { let v = (volumeIO.isEmpty ? driveIO : volumeIO).compactMap { i in i.read.flatMap { r in i.write.map { r + $0 } } }; return v.isEmpty ? nil : v.reduce(0, +) }
     var busiest: Double? { (volumeIO + driveIO).compactMap(\.busy).max() }
