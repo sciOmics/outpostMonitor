@@ -206,7 +206,7 @@ To use less, choose a slower **Update every** in Settings.
 ## Privacy
 
 **Nothing is collected.** There is no telemetry, no analytics, no crash reporting, no account and no check for updates.
-The app connects only to the machines in your list, and to a server you are adding. The author gets nothing.
+The app connects only to the machines in your list, and to a server you are adding.
 
 **On the machines it watches**
 
