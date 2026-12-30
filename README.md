@@ -178,12 +178,6 @@ screen instead, and they stay until you click them. On Ubuntu they open in a sma
 - The app is signed locally, so after a rebuild macOS may ask again for keychain or
   local network access.
 
-## Possible future features
-
-- **Phone alerts**, through a notification service you choose. Off unless you set it up, because the
-  names of your machines would pass through that service.
-- **Website checks:** an alert when a site is down or its certificate is about to expire, checked from the Mac.
-
 ## Tests
 
     Tests/run.sh            # the app's parts, and SNMP against a simulated NAS on localhost
