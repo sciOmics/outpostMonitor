@@ -434,8 +434,8 @@ final class Delegate: NSObject, NSApplicationDelegate {
     save(Panel(store: s).background(Color(nsColor: .windowBackgroundColor)), "panel.png")
     save(Panel(store: s).background(Color(nsColor: .windowBackgroundColor)), "panel-dark.png", dark: true)
     save(VStack(spacing: 0) {
-        Image(nsImage: menuBarIcon(s.hosts, s.options, heat: s.heat, dark: false)).foregroundStyle(.black).padding(6).background(.white)
-        Image(nsImage: menuBarIcon(s.hosts, s.options, heat: s.heat, dark: true)).foregroundStyle(.white).padding(6).background(.black)
+        Image(nsImage: menuBarIcon(s.hosts, s.options, limit: s.alerts.limit, dark: false)).foregroundStyle(.black).padding(6).background(.white)
+        Image(nsImage: menuBarIcon(s.hosts, s.options, limit: s.alerts.limit, dark: true)).foregroundStyle(.white).padding(6).background(.black)
     }, "icon.png", scale: 4)
     let b = Banner()
     b.items = [.init(title: "Desktop and NAS are back online", body: ""), .init(title: "Desktop and NAS are offline", body: "No answer for over a minute.")]

@@ -7,7 +7,7 @@ import cairo
 
 from . import resource
 from .monitor import HostMonitor
-from .view import GRAPHS, HEAT, STYLES, color, level, percent, points
+from .view import GRAPHS, HEAT, STYLES, color, points
 
 HEIGHT, GAP = 18, 5  # the gap is between machines
 INK = (1.0, 1.0, 1.0)  # GNOME's top bar is dark in both light and dark style
@@ -65,9 +65,9 @@ def draw(c, cells, at, settings):
     coloring, style, top, height = settings["menuBarColor"], at.style, at.top, at.height
     for (name, live, bars, heat), (name_x, start) in zip(cells, at.places):
         _text(c, name, name_x, 16.5 if at.under else 12.5, at.size, rgb(HEAT[heat][1]) if heat else INK, 1 if live else 0.4, bold=True)
-        for j, (graph, v, past) in enumerate(bars):
+        for j, (graph, v, past, text, grade) in enumerate(bars):
             left = start + j * at.each
-            paint = INK if coloring == "mono" else rgb(color(graph if coloring == "graph" else level(v), settings))
+            paint = INK if coloring == "mono" else rgb(color(graph if coloring == "graph" else grade, settings))
             if style == "bars":
                 rounded(c, left, top, 4, height, 1)
                 c.set_source_rgba(*INK, 0.28 if live else 0.15)
@@ -95,7 +95,7 @@ def draw(c, cells, at, settings):
             else:
                 faded = 1 if live else 0.4
                 _text(c, GRAPHS[graph][1], left, 7, 6.5, INK, 0.7 * faded)
-                _text(c, percent(v) if live else "–", left, 16, 10, paint, faded)
+                _text(c, text if live else "–", left, 16, 10, paint, faded)
 
 
 def svg(cells, settings):

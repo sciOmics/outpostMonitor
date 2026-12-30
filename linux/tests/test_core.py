@@ -910,11 +910,26 @@ class View(unittest.TestCase):
     def test_top_bar(self):
         def cells():
             return view.cells([self.host], self.settings)
-        self.assertEqual(cells(), [("D", True, [("cpu", 0.5, []), ("memory", 0.5, []), ("disk", 0.8, [])], None)])
+        bars = [("cpu", 0.5, [], "50%", "normal"), ("memory", 0.5, [], "50%", "normal"), ("disk", 0.8, [], "80%", "high")]
+        self.assertEqual(cells(), [("D", True, bars, None)])
         self.host._fail(monitor.OFFLINE, "")
-        self.assertEqual(cells(), [("D", False, [("cpu", 0.5, []), ("memory", 0.5, []), ("disk", 0.8, [])], None)], "same width when offline")
+        self.assertEqual(cells(), [("D", False, bars, None)], "same width when offline")
         self.settings.toggle("menuBarHidden", "Desk", True)
         self.assertEqual(cells(), [])
+
+    def test_gpu_memory_and_temperature(self):
+        def bars():
+            return [b[:2] + b[3:] for b in view.cells([self.host], self.settings)[0][2]]
+        self.settings["menuBarMachineGraphs"], sample = {"Desk": ["temperature", "vram"]}, self.host.sample
+        sample.temp, sample.gpus = 57, []
+        self.assertEqual(bars(), [("temperature", 57 / 95, "57°", "normal")], "no GPU, no graph for it")
+        sample.gpus = [model.GPU(0.1, 6, 24, 78), model.GPU(0.1, 23, 24, 50)]
+        self.assertEqual(bars(), [("vram", 23 / 24, "96%", "critical"), ("temperature", 78 / 87, "78°", "high")], "the fullest, and the closest to its limit")
+        self.settings["alertLimits"] = {"Desk": {"cpuTemp": 50}}
+        self.assertEqual(bars()[1], ("temperature", 1.0, "57°", "critical"), "own limit")
+        sample.temp, sample.gpus = None, []
+        self.assertEqual(bars(), [])
+        self.assertNotIn("vram", view.PARTS)
 
     def test_icon(self):
         try:

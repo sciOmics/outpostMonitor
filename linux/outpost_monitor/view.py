@@ -9,9 +9,10 @@ from .problems import LIMITS
 
 GRAPHS = {  # key: title, short name, color
     "cpu": ("CPU", "CPU", "#3584e4"), "memory": ("Memory", "MEM", "#33d17a"), "gpu": ("GPU", "GPU", "#b45bd9"),
+    "vram": ("GPU memory", "VRAM", "#ff6fb5"), "temperature": ("Temperature", "TEMP", "#ed333b"),
     "disk": ("Disk activity", "I/O", "#ff7800"), "space": ("Disk space", "DSK", "#2bb5b8")}
 # Parts of a card: title, short name. Urgent messages, such as a degraded RAID, always show.
-PARTS = {**{k: g[:2] for k, g in GRAPHS.items()}, "network": ("Network and load", "NET"), "upkeep": ("Health and upkeep", "HLT")}
+PARTS = {**{k: GRAPHS[k][:2] for k in ("cpu", "memory", "gpu", "disk", "space")}, "network": ("Network and load", "NET"), "upkeep": ("Health and upkeep", "HLT")}
 STYLES = {"bars": ("Bars", 5), "lines": ("Lines", 25), "numbers": ("Numbers", 27)}  # title, width of each graph
 PLACES = {"beside": "Beside graphs", "under": "Under graphs"}
 NAME_HEAT = {"off": "Off", "always": "Always", "warm": "Only when warm or hot"}  # names colored by temperature
@@ -46,13 +47,23 @@ def heat(key, t, host, settings):
     return f"{int(t)}°C", limit.heat(t, settings.limit(limit, host.config.name))
 
 
+def _limits(host, settings):
+    return lambda limit: settings.limit(limit, host.config.name)
+
+
+def hottest_part(s, limits=lambda limit: limit.usual):
+    """(degrees, share, style) of the part closest to its own limit; a share of 1 is at the limit. None without temperatures."""
+    parts = [(t, t / (limits(x) or x.usual), x.heat(t, limits(x))) for x in LIMITS if x.unit == "°C" for _, t in x.values(s)]
+    return max(parts, key=lambda p: p[1], default=None)
+
+
 def name_heat(host, settings):
     """The style of a machine's name in the top bar, or None: the worst of its CPU, GPU and drives, each by its own limit."""
     choice = settings["menuBarNameHeat"]
     if choice not in ("always", "warm") or host.status != LIVE or not host.sample:
         return None
-    found = {limit.heat(t, settings.limit(limit, host.config.name)) for limit in LIMITS if limit.unit == "°C" for _, t in limit.values(host.sample)}
-    return next((h for h in ("error", "warning", "success") if h in found and not (h == "success" and choice == "warm")), None)
+    part = hottest_part(host.sample, _limits(host, settings))
+    return part[2] if part and not (part[2] == "success" and choice == "warm") else None
 
 
 def plain(text):
@@ -221,8 +232,8 @@ def rows(host, settings, expanded=False):
     return out + (_details(host, settings, messages(host, settings), shows("upkeep")) if expanded else [])
 
 
-def graph_value(graph, s):
-    """None when the machine has no such reading, for example no GPU."""
+def graph_value(graph, s, limits=lambda limit: limit.usual):
+    """None when the machine has no such reading, for example no GPU. A temperature is full at the limit of the part it is from."""
     match graph:
         case "cpu":
             return s.cpu or 0.0
@@ -230,6 +241,11 @@ def graph_value(graph, s):
             return s.mem_fraction
         case "gpu":
             return max((g.util for g in s.gpus), default=None)
+        case "vram":
+            return max((g.mem_used / g.mem_total for g in s.gpus if g.mem_total > 0), default=None)
+        case "temperature":
+            part = hottest_part(s, limits)
+            return part and part[1]
         case "disk":
             return s.busiest
         case "space":
@@ -247,27 +263,31 @@ def _clamp(v):
 
 
 def cells(hosts, settings):
-    """The top bar: each shown machine as (name, live, [(graph, value, past values)], style of the name)."""
+    """The top bar: each shown machine as (name, live, [(graph, value, past values, text, level)], style of the name)."""
     out = []
     for h in hosts:
         if h.config.name in settings["menuBarHidden"]:
             continue
-        live, bars = h.status == LIVE, []
+        live, bars, limits = h.status == LIVE, [], _limits(h, settings)
         for g in GRAPHS:
             if not settings.shows_graph(g, h.config.name):
                 continue
             # Offline machines keep the bars they had, so the icon does not change width.
             if h.sample is None:
                 if g in ("cpu", "memory"):
-                    bars.append((g, 0.0, []))
+                    bars.append((g, 0.0, [], "", "normal"))
                 continue
-            v = graph_value(g, h.sample)
+            v = graph_value(g, h.sample, limits)
             if v is None:
                 continue
             past = []
             if settings["menuBarStyle"] == "lines" and live:
-                past = [_clamp(p) for p in (graph_value(g, s) for s in h.recent) if p is not None]
-            bars.append((g, _clamp(v), past))
+                past = [_clamp(p) for p in (graph_value(g, s, limits) for s in h.recent) if p is not None]
+            text, grade = percent(_clamp(v)), level(v)
+            if g == "temperature":
+                degrees, _, style = hottest_part(h.sample, limits)
+                text, grade = f"{int(degrees)}°", {"success": "normal", "warning": "high", "error": "critical"}[style]
+            bars.append((g, _clamp(v), past, text, grade))
         out.append((settings.label(h.config.name), live, bars, name_heat(h, settings)))
     return out
 

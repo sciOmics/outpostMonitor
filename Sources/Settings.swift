@@ -140,7 +140,7 @@ struct SettingsView: View {
 
     /// The color wells of the chosen color mode.
     private func wells(_ slots: [(ColorSlot, String)]) -> some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 7) {
             ForEach(slots, id: \.0) { slot, name in
                 HStack(spacing: 4) {
                     ColorPicker(name, selection: Binding(get: { Color(nsColor: store.options.nsColor(slot)) }, set: { store.options.colors[slot.rawValue] = NSColor($0).hex }),
@@ -169,7 +169,7 @@ struct SettingsView: View {
     var body: some View {
         // Scrolls when it is taller than the screen.
         ScrollView { sections }.scrollBounceBehavior(.basedOnSize)
-            .frame(width: 500).frame(maxHeight: (NSScreen.main?.visibleFrame.height ?? 900) - 40).fixedSize(horizontal: true, vertical: true)
+            .frame(width: 590).frame(maxHeight: (NSScreen.main?.visibleFrame.height ?? 900) - 40).fixedSize(horizontal: true, vertical: true)
     }
 
     private var sections: some View {
@@ -247,6 +247,6 @@ struct SettingsView: View {
             }
         }
         .toggleStyle(.checkbox).controlSize(.small).font(.system(size: 11))
-        .padding(16).frame(width: 500)
+        .padding(16).frame(width: 590)
     }
 }

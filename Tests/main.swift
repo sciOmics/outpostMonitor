@@ -76,6 +76,8 @@ check("coolest and hottest drive", driveTemps([Drive(name: "1", temp: 34.6), Dri
 do {
     var s = Sample(); s.temp = 60; s.gpus = [GPU(util: 0, memUsed: 0, memTotal: 0, temp: 75)]
     let usual = { (l: Limit) in l.usual }
+    let part = Limit.hottestPart(s, limits: usual), own = Limit.hottestPart(s) { $0 == .cpuTemp ? 60 : 0 }
+    check("hottest part, by its own limit", part?.degrees == 75 && part?.heat == .warm && near(part?.share, 75 / 87) && own?.degrees == 60 && own?.share == 1 && own?.heat == .hot && Limit.hottestPart(Sample(), limits: usual) == nil)
     check("a machine is as hot as its hottest part", Limit.hottest(s, limits: usual) == .warm && Limit.hottest(Sample(), limits: usual) == nil && Limit.hottest(s) { $0 == .cpuTemp ? 60 : $0.usual } == .hot)
     check("names colored always, when warm, or never", NameHeat.always.shows(.cool) == .cool && NameHeat.warm.shows(.cool) == nil && NameHeat.warm.shows(.warm) == .warm && NameHeat.off.shows(.hot) == nil)
 }

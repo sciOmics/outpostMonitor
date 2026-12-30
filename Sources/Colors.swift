@@ -3,12 +3,12 @@ import SwiftUI
 
 /// A menu bar color that can be changed in Settings.
 enum ColorSlot: String, CaseIterable, Identifiable {
-    case cpu, memory, gpu, disk, space, normal, high, critical
+    case cpu, memory, gpu, vram, temperature, disk, space, normal, high, critical
     static let levels: [ColorSlot] = [.normal, .high, .critical]
     var id: String { rawValue }
     var usual: NSColor {
         switch self {
-        case .cpu: .systemBlue; case .memory: .systemGreen; case .gpu: .systemPurple; case .disk: .systemOrange; case .space: .systemTeal
+        case .cpu: .systemBlue; case .memory: .systemGreen; case .gpu: .systemPurple; case .vram: NSColor(hex: "#FF6FB5")!; case .temperature: .systemRed; case .disk: .systemOrange; case .space: .systemTeal
         case .normal: .systemGreen; case .high: .systemOrange; case .critical: .systemRed
         }
     }
@@ -21,6 +21,7 @@ extension Heat {
         let (onLight, onDark) = switch self { case .cool: ("#1B7A38", "#32D74B"); case .warm: ("#B25000", "#FF9F0A"); case .hot: ("#C9201A", "#FF6961") }
         return NSColor(hex: dark ? onDark : onLight)!
     }
+    var level: ColorSlot { switch self { case .cool: .normal; case .warm: .high; case .hot: .critical } }
     var color: Color { Color(nsColor: NSColor(name: nil) { nsColor(dark: $0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua) }) }
 }
 extension Alerts {

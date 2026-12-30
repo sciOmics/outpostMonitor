@@ -11,7 +11,7 @@ shot() {  # folder, style
   [ "$1" = bars ] && export OUTPOST_HISTORY="$T/history"
   "build/Outpost Monitor.app/Contents/MacOS/OutpostMonitor" --snapshot "$T/$1" 1 --demo \
     -menuBarStyle "$2" -menuBarColor graph -menuBarHidden '()' -offlineAlerts YES -offlineAlertsMuted '(Laptop)' -panelHidden '{}' -panelCollapsed '()' -dismissedMessages '{}' -panelColumns 0 -panelClick window -rememberPanelPlace NO -menuBarNamePlace beside -menuBarNameHeat off -menuBarLabels '{}' -alertLimits '{}' -healthAlertsMuted '()' -menuBarColors '{}' -updateEvery 2 \
-    -menuBarMachineGraphs '{Desktop=(cpu,memory,gpu);"Web server"=(cpu,memory);NAS=(cpu,disk,space);Laptop=(cpu);}' >/dev/null
+    -menuBarMachineGraphs '{Desktop=(cpu,memory,gpu,vram,temperature);"Web server"=(cpu,memory);NAS=(cpu,disk,space);Laptop=(cpu);}' >/dev/null
 }
 shot bars bars & shot lines lines & shot numbers numbers & wait
 cp "$T/bars/panel.png" "$T/bars/panel-dark.png" docs/

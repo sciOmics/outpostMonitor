@@ -34,9 +34,16 @@ extension Limit {
         let top = Double(limit > 0 ? limit : usual)
         return t >= top ? .hot : t >= top * 0.8 ? .warm : .cool
     }
+    /// The part closest to its own limit, and how close: 1 is at the limit. Nil when it reports no temperature.
+    static func hottestPart(_ s: Sample, limits: (Limit) -> Int) -> (degrees: Double, share: Double, heat: Heat)? {
+        [cpuTemp, gpuTemp, driveTemp].flatMap { l in
+            let limit = limits(l), top = Double(limit > 0 ? limit : l.usual)
+            return l.values(s).map { (degrees: $0.1, share: $0.1 / top, heat: l.heat($0.1, limit: limit)) }
+        }.max { $0.share < $1.share }
+    }
     /// The worst of a machine's CPU, GPU and drives, each by its own limit. Nil when it reports no temperature.
     static func hottest(_ s: Sample, limits: (Limit) -> Int) -> Heat? {
-        [cpuTemp, gpuTemp, driveTemp].flatMap { l in l.values(s).map { l.heat($0.1, limit: limits(l)) } }.max { $0.rawValue < $1.rawValue }
+        hottestPart(s, limits: limits)?.heat
     }
 }
 

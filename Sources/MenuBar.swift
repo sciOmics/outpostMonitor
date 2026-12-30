@@ -4,21 +4,24 @@ import SwiftUI
 
 /// A bar that can be shown for each machine in the menu bar.
 enum Graph: String, CaseIterable, Identifiable {
-    case cpu, memory, gpu, disk, space
+    case cpu, memory, gpu, vram, temperature, disk, space
     var id: String { rawValue }
     var title: String {
-        switch self { case .cpu: "CPU"; case .memory: "Memory"; case .gpu: "GPU"; case .disk: "Disk activity"; case .space: "Disk space" }
+        switch self { case .cpu: "CPU"; case .memory: "Memory"; case .gpu: "GPU"; case .vram: "GPU memory"; case .temperature: "Temperature"; case .disk: "Disk activity"; case .space: "Disk space" }
     }
     var short: String {
-        switch self { case .cpu: "CPU"; case .memory: "MEM"; case .gpu: "GPU"; case .disk: "I/O"; case .space: "DSK" }
+        switch self { case .cpu: "CPU"; case .memory: "MEM"; case .gpu: "GPU"; case .vram: "VRAM"; case .temperature: "TEMP"; case .disk: "I/O"; case .space: "DSK" }
     }
     var slot: ColorSlot { ColorSlot(rawValue: rawValue)! }
-    /// Nil when the machine has no such reading, for example no GPU.
-    func value(_ s: Sample) -> Double? {
+    /// Nil when the machine has no such reading, for example no GPU. A temperature is full at the limit
+    /// of the part it is from.
+    func value(_ s: Sample, limits: (Limit) -> Int = { $0.usual }) -> Double? {
         switch self {
         case .cpu: s.cpu ?? 0
         case .memory: s.memFraction
         case .gpu: s.gpus.map(\.util).max()
+        case .vram: s.gpus.filter { $0.memTotal > 0 }.map { $0.memUsed / $0.memTotal }.max()
+        case .temperature: Limit.hottestPart(s, limits: limits)?.share
         case .disk: s.busiest
         case .space: s.disks.map(\.fraction).max()
         }
@@ -132,17 +135,23 @@ struct MenuBarOptions {
     }
 }
 
-/// Draws each shown machine's name and its graphs. Faded when offline. `heat` is how hot a machine is.
-func menuBarIcon(_ hosts: [HostMonitor], _ options: MenuBarOptions, heat: (HostMonitor) -> Heat?, dark: Bool) -> NSImage {
-    let cells: [(letter: String, live: Bool, heat: Heat?, bars: [(Graph, Double, [Double])])] = hosts.filter { !options.hidden.contains($0.config.name) }.map { h in
+/// Draws each shown machine's name and its graphs. Faded when offline.
+/// - Parameter limit: a machine's alert limit; 0 is off.
+func menuBarIcon(_ hosts: [HostMonitor], _ options: MenuBarOptions, limit: (Limit, String) -> Int, dark: Bool) -> NSImage {
+    struct Bar { var graph: Graph, value = 0.0, past: [Double] = [], text = "", level = ColorSlot.normal }
+    let cells: [(letter: String, live: Bool, heat: Heat?, bars: [Bar])] = hosts.filter { !options.hidden.contains($0.config.name) }.map { h in
         let live = h.status == .live
-        let bars = Graph.allCases.filter { options.shows($0, h.config.name) }.compactMap { g -> (Graph, Double, [Double])? in
+        func limits(_ l: Limit) -> Int { limit(l, h.config.name) }
+        let bars = Graph.allCases.filter { options.shows($0, h.config.name) }.compactMap { g -> Bar? in
             // Offline machines keep the bars they had, so the icon does not change width.
-            guard let s = h.sample else { return g == .cpu || g == .memory ? (g, 0, []) : nil }
-            let past = options.style == .lines && live ? h.recent.compactMap(g.value).map { min(1, max(0, $0)) } : []
-            return g.value(s).map { (g, min(1, max(0, $0)), past) }
+            guard let s = h.sample else { return g == .cpu || g == .memory ? Bar(graph: g) : nil }
+            let past = options.style == .lines && live ? h.recent.compactMap { g.value($0, limits: limits) }.map { min(1, max(0, $0)) } : []
+            guard let v = g.value(s, limits: limits).map({ min(1, max(0, $0)) }) else { return nil }
+            var b = Bar(graph: g, value: v, past: past, text: "\(Int((v * 100).rounded()))%", level: .level(v))
+            if g == .temperature, let p = Limit.hottestPart(s, limits: limits) { b.text = "\(Int(p.degrees))°"; b.level = p.heat.level }
+            return b
         }
-        return (options.label(h.config.name), live, live ? options.nameHeat.shows(heat(h)) : nil, bars)
+        return (options.label(h.config.name), live, live ? options.nameHeat.shows(h.sample.flatMap { Limit.hottest($0, limits: limits) }) : nil, bars)
     }
     // Always leave something to click.
     guard !cells.isEmpty else {
@@ -167,12 +176,13 @@ func menuBarIcon(_ hosts: [HostMonitor], _ options: MenuBarOptions, heat: (HostM
             (c.letter as NSString).draw(at: NSPoint(x: under ? x + (widths[i] - names[i]) / 2 : x, y: under ? -0.25 : 2), withAttributes: [
                 .font: font, .foregroundColor: c.heat?.nsColor(dark: dark) ?? ink.withAlphaComponent(c.live ? 1 : 0.4)])
             let start = under ? x + (widths[i] - graphs[i]) / 2 : x + names[i] + 2
-            for (j, (graph, v, past)) in c.bars.enumerated() {
+            for (j, b) in c.bars.enumerated() {
+                let v = b.value, past = b.past
                 let left = start + Double(j) * options.style.width
                 let color: NSColor = switch options.color {
                 case .mono: ink
-                case .graph: options.nsColor(graph.slot)
-                case .load: options.nsColor(.level(v))
+                case .graph: options.nsColor(b.graph.slot)
+                case .load: options.nsColor(b.level)
                 }
                 let track = ink.withAlphaComponent(c.live ? 0.28 : 0.15)
                 switch options.style {
@@ -199,9 +209,9 @@ func menuBarIcon(_ hosts: [HostMonitor], _ options: MenuBarOptions, heat: (HostM
                     color.setStroke(); line.lineWidth = 1; line.stroke()
                 case .numbers:
                     let faded = c.live ? 1.0 : 0.4
-                    (graph.short as NSString).draw(at: NSPoint(x: left, y: 9), withAttributes: [
+                    (b.graph.short as NSString).draw(at: NSPoint(x: left, y: 9), withAttributes: [
                         .font: NSFont.systemFont(ofSize: 6.5, weight: .medium), .foregroundColor: ink.withAlphaComponent(0.7 * faded)])
-                    ((c.live ? "\(Int((v * 100).rounded()))%" : "–") as NSString).draw(at: NSPoint(x: left, y: -1), withAttributes: [
+                    ((c.live ? b.text : "–") as NSString).draw(at: NSPoint(x: left, y: -1), withAttributes: [
                         .font: NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .medium), .foregroundColor: color.withAlphaComponent(faded)])
                 }
             }

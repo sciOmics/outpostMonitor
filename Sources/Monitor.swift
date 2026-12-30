@@ -428,7 +428,7 @@ final class Store: ObservableObject {
     func redrawIcon() {
         redraw?.cancel(); redraw = nil
         redrawnAt = ProcessInfo.processInfo.systemUptime
-        icon.image = menuBarIcon(hosts, options, heat: heat, dark: menuBarIsDark())
+        icon.image = menuBarIcon(hosts, options, limit: alerts.limit, dark: menuBarIsDark())
     }
     /// Machines report one after another, and macOS does a lot of work for each new icon, so there is one for every round.
     private func redrawIconSoon() {
@@ -440,5 +440,4 @@ final class Store: ObservableObject {
     /// Whether the menu bar panel, or the pinned one, can be seen.
     var menuIsOpen = true { didSet { hosts.forEach { $0.inMenu.paused = !menuIsOpen } } }
     var windowIsSeen = true { didSet { hosts.forEach { $0.inWindow.paused = !windowIsSeen } } }
-    func heat(_ h: HostMonitor) -> Heat? { h.sample.flatMap { Limit.hottest($0) { alerts.limit($0, h.config.name) } } }
 }
