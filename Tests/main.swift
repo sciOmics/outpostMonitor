@@ -58,6 +58,54 @@ check("containers are kept between lists", linux.containers.map(\.name) == ["web
 check("no containers left", look("@begin\nuptime 104 1\ncontainers\n@end").containers.isEmpty)
 check("software RAID", linux.warnings == ["md1: DEGRADED"], linux.warnings)
 
+// Adding machines.
+do {
+    var n = NewMachine(); n.name = " Box "; n.address = "box.example.com"
+    check("SSH with only an address", n.problem(taken: []) == nil && n.config == HostConfig(name: "Box", ssh: ["box.example.com"]), n.config)
+    n.user = "me"; n.port = "2222"; n.key = "~/.ssh/k"
+    check("SSH with everything", n.config.ssh == ["-i", "~/.ssh/k", "-p", "2222", "me@box.example.com"], n.config)
+    check("same name", n.problem(taken: [HostConfig(name: "box")]) != nil)
+    for bad in ["-oProxyCommand=x", "a b", ""] { var m = n; m.address = bad; check("address refused: \(bad)", m.problem(taken: []) != nil) }
+    for bad in ["-x", "a@b"] { var m = n; m.user = bad; check("user refused: \(bad)", m.problem(taken: []) != nil) }
+    for bad in ["0", "70000", "x"] { var m = n; m.port = bad; check("port refused: \(bad)", m.problem(taken: []) != nil) }
+    var s = NewMachine(); s.kind = .synology; s.name = "NAS"; s.address = "10.0.0.2"; s.login = SNMPCredentials(user: "u", auth: "12345678", priv: "1234567")
+    check("short SNMP password", s.problem(taken: []) != nil)
+    s.login.priv = "12345678"; check("Synology", s.problem(taken: []) == nil && s.config == HostConfig(name: "NAS", snmp: "10.0.0.2"))
+    let mac = NewMachine(kind: .local, name: "This Mac")
+    check("this Mac, once", mac.problem(taken: []) == nil && mac.problem(taken: [HostConfig(name: "x", local: true)]) != nil)
+    let file = Data(#"[{"name":"A","ssh":["a"],"color":"red"}]"#.utf8), more = try MachineList.adding(file, mac.config)
+    check("adding keeps the rest", String(decoding: more, as: UTF8.self) == "[\n  { \"name\": \"A\", \"color\": \"red\", \"ssh\": [\"a\"] },\n  { \"name\": \"This Mac\", \"local\": true }\n]\n", String(decoding: more, as: UTF8.self))
+    check("removing", try JSONDecoder().decode([HostConfig].self, from: MachineList.removing(more, "A")) == [mac.config])
+    let known = FileManager.default.temporaryDirectory.appendingPathComponent("outpost-known-\(ProcessInfo.processInfo.processIdentifier)")
+    try Data("old key".utf8).write(to: known)
+    try ServerKeys.save(ServerKey(line: "new key", fingerprint: "", file: known.path))
+    check("a server key gets its own line", try String(contentsOf: known, encoding: .utf8) == "old key\nnew key\n"); try FileManager.default.removeItem(at: known)
+    check("round chart tops", HistoryStore.roundTop(180 * mb) == 200 * mb && HistoryStore.roundTop(1010) == 1024 && HistoryStore.roundTop(0) == 1)
+} catch { check("adding machines", false, error) }
+
+// History, in a folder of its own.
+let historyFolder = FileManager.default.temporaryDirectory.appendingPathComponent("outpost-history-\(ProcessInfo.processInfo.processIdentifier)")
+do {
+    let h = HistoryStore(root: historyFolder), day = 1_798_588_800.0  // 2026-12-30 00:00 UTC
+    func add(_ cpu: Double, _ t: Double) { var s = Sample(); s.cpu = cpu; h.add("a/b", s, at: t) }
+    check("times", HistoryStore.utc(day) == "2026-12-30T00:00:00Z" && HistoryStore.time("2026-12-30T00:00:00Z") == day, HistoryStore.utc(day))
+    add(0.2, day - 60); add(0.4, day - 30); add(0.9, day + 1); add(0.5, day + 600); add(0.5, day + 700)
+    let r = h.readings("a/b", from: day - 3600, to: day + 3600)
+    check("minutes are averaged, across midnight", r.map(\.time) == [day - 60, day, day + 600] && near(r[0].values[0], 30) && near(r[1].values[0], 90), r)
+    check("missing readings stay empty", r[0].values[Metric.allCases.firstIndex(of: .gpu)!] == nil)
+    check("one file for each day", Set((try? FileManager.default.contentsOfDirectory(atPath: h.folder("a/b").path)) ?? []) == ["2026-12-29.csv", "2026-12-30.csv"])
+    let p = HistoryStore.points(r, .cpu, bucket: 120)
+    check("a gap starts a new line", p.map(\.part) == [0, 0, 1], p.map(\.part))
+    check("average and peak", HistoryStore.points(r, .cpu, bucket: 86400 * 2).first.map { near($0.mean, 170 / 3.0) && near($0.peak, 90) } == true)
+    h.log("pc, \"big\"", "disk / is 91% full", at: day - 86400 * 40); h.log("pc", "Offline", at: day + 86400 * 0.6)
+    check("events with quotes and commas", h.events().map(\.machine) == ["pc, \"big\"", "pc"] && h.events("pc").map(\.text) == ["Offline"], h.events())
+    let keep = h.folder("a/b").appendingPathComponent("notes.csv"); try Data("mine".utf8).write(to: keep)
+    h.prune(days: 30, now: day + 86400 * 30.5)
+    check("old days and events are deleted, other files are not", h.events().map(\.machine) == ["pc"] && h.readings("a/b", from: 0 + day - 86400, to: day + 86400).count == 2 && FileManager.default.fileExists(atPath: keep.path))
+    check("export has every column", h.export("a/b", from: day, to: day + 86400).split(separator: "\n").allSatisfy { $0.filter { $0 == "," }.count == Metric.allCases.count })
+} catch { check("history", false, error) }
+try? FileManager.default.removeItem(at: historyFolder)
+
 // Problem alerts, one tick every 5 seconds.
 var watch = ContainerWatch(), tracker = ProblemTracker()
 func at(temp: Double = 50, containers: [Container] = [], arrays: [DiskArray] = [], limit: Int = 90) -> Sample { var s = Sample(); s.temp = temp; s.containers = containers; s.arrays = arrays; return s }

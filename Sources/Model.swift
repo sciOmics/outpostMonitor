@@ -3,7 +3,8 @@ import Foundation
 
 /// A machine is read over SSH (`ssh`: arguments for the ssh command) or, for a
 /// Synology NAS, over SNMPv3 (`snmp`: address, optionally with ":port").
-struct HostConfig: Codable { var name: String; var ssh: [String]?; var snmp: String? }
+/// One of `ssh`, `snmp` or `local` is set.
+struct HostConfig: Codable, Equatable { var name: String; var ssh: [String]?; var snmp: String?; var local: Bool? }
 struct Disk: Identifiable { var mount: String; var total, used, avail: Double; var id: String { mount }
     var fraction: Double { used + avail > 0 ? used / (used + avail) : 0 } }
 struct GPU { var util, memUsed, memTotal, temp: Double }
@@ -42,15 +43,31 @@ enum MachineList {
     /// The machine list file with its entries in the order of `names`. Entries that are not
     /// named keep their order at the end, and settings this version does not know are kept.
     static func reordered(_ file: Data, _ names: [String]) throws -> Data {
-        guard var rest = try JSONSerialization.jsonObject(with: file) as? [[String: Any]] else { throw CocoaError(.fileReadCorruptFile) }
+        var rest = try entries(file)
         var sorted: [[String: Any]] = []
         for n in names {
             if let i = rest.firstIndex(where: { $0["name"] as? String == n }) { sorted.append(rest.remove(at: i)) }
         }
+        return try text(sorted + rest)
+    }
+
+    static func adding(_ file: Data, _ c: HostConfig) throws -> Data {
+        guard let e = try JSONSerialization.jsonObject(with: JSONEncoder().encode(c)) as? [String: Any] else { throw CocoaError(.coderInvalidValue) }
+        return try text(entries(file) + [e])
+    }
+
+    static func removing(_ file: Data, _ name: String) throws -> Data { try text(entries(file).filter { $0["name"] as? String != name }) }
+
+    private static func entries(_ file: Data) throws -> [[String: Any]] {
+        guard let e = try JSONSerialization.jsonObject(with: file) as? [[String: Any]] else { throw CocoaError(.fileReadCorruptFile) }
+        return e
+    }
+
+    private static func text(_ entries: [[String: Any]]) throws -> Data {
         func json(_ v: Any) throws -> String {
             String(decoding: try JSONSerialization.data(withJSONObject: v, options: [.fragmentsAllowed, .withoutEscapingSlashes, .sortedKeys]), as: UTF8.self)
         }
-        let lines = try (sorted + rest).map { e -> String in
+        let lines = try entries.map { e -> String in
             let keys = e.keys.sorted { ($0 == "name" ? "" : $0) < ($1 == "name" ? "" : $1) }
             return "  { " + (try keys.map { "\(try json($0)): \(try json(e[$0]!))" }.joined(separator: ", ")) + " }"
         }

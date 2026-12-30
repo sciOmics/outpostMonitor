@@ -3,6 +3,24 @@ import Foundation
 
 /// Made-up machines for pictures: `OutpostMonitor --snapshot <folder> 1 --demo`.
 enum Demo {
+    /// A month of made-up readings for the first machine, and a few events.
+    static func history(_ h: HistoryStore) {
+        let now = Date().timeIntervalSince1970, start = now - 30 * 86400
+        for m in stride(from: start, to: now, by: 60) {
+            if m > now - 9 * 3600, m < now - 8 * 3600 { continue }  // switched off for an hour
+            let x = (m - start) / 3600, job = sin(x / 5.3) > 0.1 ? 1.0 : 0.0, r = sin(m / 77) * sin(m / 311)
+            var s = Sample()
+            s.cpu = 0.08 + 0.72 * job + 0.08 * r; s.memTotal = 100; s.memAvail = 72 - 34 * job - 4 * r; s.temp = 48 + 27 * job + 4 * r
+            s.gpus = [GPU(util: max(0, 0.02 + 0.9 * job + 0.06 * r), memUsed: 0, memTotal: 0, temp: 41 + 30 * job + 3 * r)]
+            s.driveIO = [DiskIO(name: "nvme0n1", read: 3e8 * max(0, 0.1 + 0.6 * job * abs(r)), write: 9e7 * max(0.02, abs(r)), busy: 0.05 + 0.4 * job * abs(r))]
+            s.rx = 4e6 * (0.2 + abs(r)); s.tx = 9e5 * (0.3 + abs(sin(m / 190)))
+            h.add("Desktop", s, at: m)
+        }
+        for (ago, text) in [(200.0, "/data is 90% full"), (31, "CPU is at 96°C"), (30.6, "CPU is back to 88°C"), (9, "Offline"), (8, "Back online"), (2, "container photos is unhealthy"), (1.9, "container photos is running again")] {
+            h.log("Desktop", text, at: now - ago * 3600)
+        }
+    }
+
     static func machines() -> [HostMonitor] {
         let gb = 1_073_741_824.0, tb = 1024 * gb, mb = 1_048_576.0
         /// A smooth, repeatable curve between 0 and 1.
@@ -23,6 +41,12 @@ enum Demo {
                 s.gpus = [GPU(util: 0.6 + 0.35 * wave(i, 4), memUsed: 17.2 * gb, memTotal: 24 * gb, temp: 71)]
                 s.disks = [disk("/", 1.8 * tb, 0.46), disk("/data", 7.3 * tb, 0.78)]
                 s.rx = 3.4 * mb; s.tx = 820 * 1024
+                let d = wave(i, 2.2)
+                s.driveIO = [DiskIO(name: "nvme0n1", read: 610 * mb * d, write: 120 * mb * d, busy: 0.6 * d), DiskIO(name: "nvme1n1", read: 2 * mb, write: 14 * mb * d, busy: 0.04)]
+                s.programs = [("python", 0.21, 18.4, 12), ("ffmpeg", 0.11, 1.9, 1), ("postgres", 0.03, 6.2, 9), ("node", 0.012, 2.1, 4), ("dockerd", 0.004, 0.4, 1), ("jupyter-lab", 0.001, 3.3, 1)]
+                    .map { Program(name: $0.0, cpu: $0.1, memory: $0.2 * gb, count: $0.3) }
+                s.gpuPrograms = [Program(name: "python", memory: 16.8 * gb, count: 2)]
+                s.containers = ["database", "photos", "proxy", "wiki"].map { Container(name: $0, state: "running", status: "Up 9 days") } + [Container(name: "old-import", state: "exited", status: "Exited (0) 3 weeks ago")]
                 return s
             },
             machine("Web server") { i in

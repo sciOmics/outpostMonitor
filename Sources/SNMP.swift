@@ -2,7 +2,7 @@
 import CommonCrypto
 import Foundation
 
-struct SNMPCredentials: Codable { var user, auth, priv: String }
+struct SNMPCredentials: Codable, Equatable { var user, auth, priv: String }
 
 enum SNMPError: Error, Equatable {
     case timeout, unreachable(String), refused(String), malformed

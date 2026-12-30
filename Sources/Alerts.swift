@@ -56,16 +56,31 @@ final class Alerts: NSObject, ObservableObject, UNUserNotificationCenterDelegate
     @Published var muted = Set(UserDefaults.standard.stringArray(forKey: "offlineAlertsMuted") ?? []) {
         didSet { UserDefaults.standard.set(Array(muted), forKey: "offlineAlertsMuted") }
     }
+    /// Machines whose RAID and containers are not watched.
+    @Published var healthMuted = Set(UserDefaults.standard.stringArray(forKey: "healthAlertsMuted") ?? []) {
+        didSet { UserDefaults.standard.set(Array(healthMuted), forKey: "healthAlertsMuted") }
+    }
+    /// Limits that differ from the usual ones, by machine and `Limit`.
+    @Published var limits = UserDefaults.standard.dictionary(forKey: "alertLimits") as? [String: [String: Int]] ?? [:] {
+        didSet { UserDefaults.standard.set(limits, forKey: "alertLimits") }
+    }
+    func limit(_ l: Limit, _ machine: String) -> Int { limits[machine]?[l.rawValue] ?? l.usual }
     /// Notifications are not allowed for this app, so `banner` shows alerts instead.
     @Published var blocked = false
     let banner = Banner()
 
     private var tracker = OfflineTracker(), timer: Timer?, online = true
     private let path = NWPathMonitor()
-    private var statuses: () -> [String: Bool] = { [:] }
+    private var problems = ProblemTracker(), watches: [String: ContainerWatch] = [:]
+    private var statuses: () -> [String: Bool] = { [:] }, samples: () -> [String: Sample] = { [:] }
+    /// Called for every event, also when no alert is sent for it.
+    var log: (_ machine: String, _ text: String) -> Void = { _, _ in }
 
-    func begin(_ statuses: @escaping () -> [String: Bool]) {
-        self.statuses = statuses
+    /// - Parameters:
+    ///   - statuses: every machine, and whether it is answering.
+    ///   - samples: the latest reading of those that are.
+    func begin(_ statuses: @escaping () -> [String: Bool], _ samples: @escaping () -> [String: Sample]) {
+        self.statuses = statuses; self.samples = samples
         UNUserNotificationCenter.current().delegate = self
         if enabled { askPermission() }
         path.pathUpdateHandler = { [weak self] p in DispatchQueue.main.async { self?.online = p.status == .satisfied } }
@@ -80,17 +95,36 @@ final class Alerts: NSObject, ObservableObject, UNUserNotificationCenterDelegate
     }
 
     private func tick() {
-        let watched = enabled ? statuses().filter { !muted.contains($0.key) } : [:]
-        let r = tracker.tick(Date().timeIntervalSinceReferenceDate, live: watched, online: online)
-        if !r.down.isEmpty { send(Self.sentence(r.down, "offline"), "No answer for over a minute.") }
-        if !r.back.isEmpty { send(Self.sentence(r.back, "back online"), "") }
+        let now = Date().timeIntervalSinceReferenceDate
+        let r = tracker.tick(now, live: statuses(), online: online)
+        r.down.forEach { log($0, "Offline") }
+        r.back.forEach { log($0, "Back online") }
+        let down = r.down.filter { !muted.contains($0) }, back = r.back.filter { !muted.contains($0) }
+        if enabled, !down.isEmpty { send(Self.sentence(down, "offline"), "No answer for over a minute.") }
+        if enabled, !back.isEmpty { send(Self.sentence(back, "back online"), "") }
+
+        var conditions: [String: [Condition]] = [:]
+        for (name, s) in samples() {
+            conditions[name] = Problems.conditions(s, limits: { limit($0, name) }, health: !healthMuted.contains(name), containers: &watches[name, default: ContainerWatch()])
+        }
+        let events = problems.tick(now, conditions)
+        for e in events { log(e.machine, String(e.title.dropFirst(e.machine.count + 2))) }
+        // Several at once, for example when Docker stops, are one alert for each machine.
+        if enabled {
+            for (machine, es) in Dictionary(grouping: events, by: \.machine).sorted(by: { $0.key < $1.key }) {
+                if es.count == 1 { send(es[0].title, es[0].detail) } else {
+                    let texts = es.map { String($0.title.dropFirst(machine.count + 2)) }
+                    send("\(machine): \(es.count) changes", texts.prefix(4).joined(separator: "\n") + (texts.count > 4 ? "\nand \(texts.count - 4) more" : ""))
+                }
+            }
+        }
     }
 
     static func sentence(_ names: [String], _ what: String) -> String {
         "\(ListFormatter.localizedString(byJoining: names)) \(names.count == 1 ? "is" : "are") \(what)"
     }
 
-    func sendTest() { send("This is a test alert", "Offline machines are announced like this.") }
+    func sendTest() { send("This is a test alert", "Problems are announced like this.") }
 
     /// Asks macOS each time, and falls back to `banner`, so an alert is never silently lost.
     private func send(_ title: String, _ body: String) {

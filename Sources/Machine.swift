@@ -1,0 +1,241 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+import AppKit
+import Charts
+import SwiftUI
+
+/// What is chosen in a machine's window, and the history it shows.
+final class MachineModel: ObservableObject {
+    enum Tab: String, CaseIterable, Identifiable { case programs = "Programs", containers = "Containers", history = "History", events = "Events"; var id: String { rawValue } }
+    enum Order: String, CaseIterable, Identifiable { case cpu = "CPU", memory = "Memory", gpu = "GPU memory"; var id: String { rawValue } }
+    enum Span: String, CaseIterable, Identifiable {
+        case day = "24 hours", week = "7 days", month = "30 days"
+        var id: String { rawValue }
+        var seconds: Double { switch self { case .day: 86400; case .week: 7 * 86400; case .month: 30 * 86400 } }
+        /// About 170 to 290 points, whatever the span.
+        var bucket: Double { switch self { case .day: 300; case .week: 3600; case .month: 14400 } }
+    }
+    let name: String
+    @Published var tab: Tab?
+    @Published var order = Order.cpu
+    @Published var span = Span.day { didSet { load() } }
+    @Published var hover: Date?
+    @Published var charts: [(Metric, [Point])] = []
+    @Published var range = Date.distantPast...Date()
+    @Published var events: [LogEvent] = []
+    @Published var loaded = false
+    private var timer: Timer?, asked = 0
+
+    init(_ name: String) {
+        self.name = name
+        load()
+        timer = .scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in self?.load() }
+    }
+    deinit { timer?.invalidate() }
+
+    func load() {
+        guard let h = Store.shared.history else { loaded = true; return }
+        asked += 1
+        let ask = asked, name = name, span = span, now = Date().timeIntervalSince1970
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let r = h.readings(name, from: now - span.seconds, to: now)
+            let charts = Metric.allCases.map { ($0, HistoryStore.points(r, $0, bucket: span.bucket)) }.filter { !$0.1.isEmpty }
+            let events = Array(h.events(name).reversed().prefix(500))
+            RunLoop.main.perform(inModes: [.common]) {
+                guard let self, self.asked == ask else { return }
+                self.charts = charts; self.events = events; self.loaded = true
+                self.range = Date(timeIntervalSince1970: now - span.seconds)...Date(timeIntervalSince1970: now)
+            }
+        }
+    }
+
+    func export() {
+        guard let h = Store.shared.history else { return }
+        let p = NSSavePanel(), now = Date().timeIntervalSince1970
+        p.nameFieldStringValue = "\(name) \(span.rawValue).csv"
+        p.allowedContentTypes = [.commaSeparatedText]
+        guard p.runModal() == .OK, let url = p.url else { return }
+        do { try Data(h.export(name, from: now - span.seconds, to: now).utf8).write(to: url, options: .atomic) } catch { NSAlert(error: error).runModal() }
+    }
+}
+
+struct MachineView: View {
+    @ObservedObject var store: Store
+    @StateObject private var model: MachineModel
+    init(store: Store, name: String) { self.store = store; _model = StateObject(wrappedValue: MachineModel(name)) }
+    var body: some View {
+        if let h = store.hosts.first(where: { $0.config.name == model.name }) { MachineDetail(host: h, store: store, model: model) } else {
+            Text("\(model.name) is no longer in the machine list.").foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+}
+
+struct MachineDetail: View {
+    @ObservedObject var host: HostMonitor
+    let store: Store
+    @ObservedObject var model: MachineModel
+
+    private var tabs: [MachineModel.Tab] {
+        MachineModel.Tab.allCases.filter {
+            switch $0 {
+            case .programs: host.sample.map { !$0.programs.isEmpty } ?? (host.config.ssh != nil)
+            case .containers: !(host.sample?.containers.isEmpty ?? true)
+            default: true
+            }
+        }
+    }
+    private var tab: MachineModel.Tab { model.tab.flatMap { tabs.contains($0) ? $0 : nil } ?? tabs[0] }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
+                Circle().fill(host.color).frame(width: 8, height: 8)
+                Text(summary).foregroundStyle(.secondary).monospacedDigit()
+            }
+            ForEach(host.sample?.warnings ?? [], id: \.self) { Text($0).foregroundStyle(.red).fontWeight(.medium) }
+            Picker("Show", selection: Binding(get: { tab }, set: { model.tab = $0 })) { ForEach(tabs) { Text($0.rawValue).tag($0) } }
+                .pickerStyle(.segmented).labelsHidden().fixedSize()
+            switch tab {
+            case .programs: programs
+            case .containers: containers
+            case .history: history
+            case .events: events
+            }
+        }
+        .font(.system(size: 12)).padding(16)
+        .frame(minWidth: 480, maxWidth: .infinity, minHeight: 320, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    private var summary: String {
+        switch host.status {
+        case .live:
+            guard let s = host.sample else { return "Connected" }
+            return ["\(s.cores) cores", "CPU \(percent(s.cpu))", "memory \(bytes(s.memTotal - s.memAvail)) of \(bytes(s.memTotal))", s.temp.map { "\(Int($0))°C" }, "up \(duration(s.uptime))"].compactMap { $0 }.joined(separator: " · ")
+        case .connecting: return "Connecting…"
+        case .offline(let m): return "Offline: \(m)"
+        case .denied(let m): return m
+        case .needsSetup: return "Needs its SNMP login"
+        }
+    }
+
+    // MARK: Programs
+
+    private var programs: some View {
+        let s = host.sample, hasGPU = !(s?.gpuPrograms.isEmpty ?? true), order = model.order == .gpu && !hasGPU ? .cpu : model.order
+        let list = order == .gpu ? (s?.gpuPrograms ?? []).sorted { $0.memory > $1.memory }
+            : (s?.programs ?? []).sorted { order == .cpu ? ($0.cpu ?? 0) > ($1.cpu ?? 0) : $0.memory > $1.memory }
+        return VStack(alignment: .leading, spacing: 8) {
+            Picker("Sort by", selection: Binding(get: { order }, set: { model.order = $0 })) {
+                ForEach(MachineModel.Order.allCases.filter { $0 != .gpu || hasGPU }) { Text($0.rawValue).tag($0) }
+            }.pickerStyle(.segmented).fixedSize()
+            ScrollView {
+                Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 5) {
+                    GridRow {
+                        Text("Program").frame(maxWidth: .infinity, alignment: .leading)
+                        Text("Running").gridColumnAlignment(.trailing)
+                        if order != .gpu { Text("CPU").gridColumnAlignment(.trailing) }
+                        Text(order == .gpu ? "GPU memory" : "Memory").gridColumnAlignment(.trailing)
+                    }.foregroundStyle(.secondary)
+                    ForEach(list.prefix(15)) { p in
+                        GridRow {
+                            Text(p.name).lineLimit(1).truncationMode(.middle)
+                            Text("\(p.count)").foregroundStyle(.secondary)
+                            if order != .gpu { Text(String(format: "%.1f%%", (p.cpu ?? 0) * 100)).fontWeight(order == .cpu ? .medium : .regular) }
+                            Text(bytes(p.memory)).fontWeight(order == .cpu ? .regular : .medium)
+                        }.monospacedDigit()
+                    }
+                }.padding(.trailing, 12)
+            }
+            Text("Programs with the same name are added up. CPU is the share of the whole machine. Updated every 6 seconds.").font(.system(size: 11)).foregroundStyle(.secondary)
+        }
+    }
+
+    // MARK: Containers
+
+    private var containers: some View {
+        func rank(_ c: Container) -> Int { c.trouble != nil ? 0 : c.state == "running" ? 1 : 2 }
+        return ScrollView {
+            Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 5) {
+                ForEach((host.sample?.containers ?? []).sorted { (rank($0), $0.name) < (rank($1), $1.name) }) { c in
+                    GridRow {
+                        HStack(spacing: 6) {
+                            Circle().fill(rank(c) == 0 ? Color.red : rank(c) == 1 ? .green : .gray).frame(width: 7, height: 7)
+                            Text(c.name).lineLimit(1).truncationMode(.middle)
+                        }.frame(maxWidth: .infinity, alignment: .leading)
+                        Text(c.status).foregroundStyle(rank(c) == 0 ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
+                    }.accessibilityElement(children: .combine)
+                }
+            }.padding(.trailing, 12)
+        }
+    }
+
+    // MARK: History
+
+    private func text(_ m: Metric, _ v: Double) -> String {
+        switch m.unit { case .percent: "\(Int(v.rounded()))%"; case .celsius: "\(Int(v.rounded()))°C"; case .bytesPerSecond: "\(bytes(v))/s" }
+    }
+
+    private func chart(_ m: Metric, _ points: [Point]) -> some View {
+        let at = model.hover.flatMap { h in points.min { abs($0.time.timeIntervalSince(h)) < abs($1.time.timeIntervalSince(h)) } }
+            .flatMap { p in abs(p.time.timeIntervalSince(model.hover!)) <= model.span.bucket * 2 ? p : nil }
+        let peak = points.map(\.peak).max() ?? 0, top = m.unit == .bytesPerSecond ? HistoryStore.roundTop(peak) : max(100, peak)
+        let peaks = model.span.bucket > 60
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text(m.title).fontWeight(.medium)
+                Spacer()
+                if model.hover != nil { Text(at.map { text(m, $0.mean) + (peaks ? ", peak \(text(m, $0.peak))" : "") } ?? "no reading").foregroundStyle(.secondary) }
+                else { Text("average \(text(m, points.map(\.mean).reduce(0, +) / Double(points.count))), peak \(text(m, points.map(\.peak).max() ?? 0))").foregroundStyle(.secondary) }
+            }.font(.system(size: 11)).monospacedDigit()
+            Chart {
+                ForEach(points) { p in
+                    if peaks { AreaMark(x: .value("Time", p.time), yStart: .value("Average", p.mean), yEnd: .value("Peak", p.peak), series: .value("Part", p.part)).foregroundStyle(Color.accentColor.opacity(0.2)) }
+                    LineMark(x: .value("Time", p.time), y: .value(m.title, p.mean), series: .value("Part", p.part)).foregroundStyle(Color.accentColor).lineStyle(StrokeStyle(lineWidth: 1.5, lineJoin: .round))
+                }
+                if let at { RuleMark(x: .value("Time", at.time)).foregroundStyle(.secondary).lineStyle(StrokeStyle(lineWidth: 1)) }
+            }
+            .chartXScale(domain: model.range).chartYScale(domain: 0...top)
+            .chartXSelection(value: $model.hover)
+            .chartYAxis { AxisMarks(position: .leading, values: [0, top / 2, top]) { v in AxisGridLine(); AxisValueLabel { if let d = v.as(Double.self) { Text(d == 0 && m.unit == .bytesPerSecond ? "0" : text(m, d).replacingOccurrences(of: "/s", with: "")) } } } }
+            .chartXAxis { AxisMarks(values: .automatic(desiredCount: 4)) { _ in AxisGridLine(); AxisValueLabel(format: model.span == .day ? .dateTime.hour().minute() : .dateTime.month(.abbreviated).day()) } }
+            .frame(height: 90)
+        }
+    }
+
+    private var history: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Picker("Range", selection: $model.span) { ForEach(MachineModel.Span.allCases) { Text($0.rawValue).tag($0) } }.pickerStyle(.segmented).labelsHidden().fixedSize()
+                if let h = model.hover { Text(h.formatted(date: .abbreviated, time: .shortened)).foregroundStyle(.secondary) }
+                Spacer()
+                Button("Export CSV…") { model.export() }.disabled(model.charts.isEmpty)
+            }
+            if model.charts.isEmpty {
+                Text(store.keepDays == 0 ? "History is switched off in Settings." : model.loaded ? "Nothing saved yet. Outpost saves a reading every minute while it is running." : "Loading…")
+                    .foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollView {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 270), spacing: 20, alignment: .top)], spacing: 16) { ForEach(model.charts, id: \.0) { chart($0.0, $0.1) } }.padding(.trailing, 12)
+                }
+            }
+        }
+    }
+
+    // MARK: Events
+
+    private var events: some View {
+        Group {
+            if model.events.isEmpty { Text("Nothing has happened yet. Outages, limits, RAID and container problems are listed here.").foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity) } else {
+                ScrollView {
+                    Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 5) {
+                        ForEach(model.events) { e in
+                            GridRow {
+                                Text(Date(timeIntervalSince1970: e.time).formatted(date: .abbreviated, time: .shortened)).foregroundStyle(.secondary).monospacedDigit()
+                                Text(e.text).frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -60,25 +60,37 @@ struct Sparkline: View {
     }
 }
 
+extension HostMonitor {
+    var color: Color { switch status { case .live: .green; case .connecting: .yellow; case .offline, .needsSetup: .gray; case .denied: .red } }
+}
+
 struct HostCard: View {
     @ObservedObject var host: HostMonitor
     let options: MenuBarOptions
-    private func shows(_ i: PanelItem) -> Bool { options.shows(i, host.config.name) }
-    private var dot: Color {
-        switch host.status { case .live: .green; case .connecting: .yellow; case .offline, .needsSetup: .gray; case .denied: .red }
+    @Binding var expanded: Set<String>
+    private var isOpen: Bool { options.click == .expand && expanded.contains(host.config.name) }
+    private func click() {
+        let n = host.config.name
+        if options.click == .window { Windows.shared.machine(n) } else if isOpen { expanded.remove(n) } else { expanded.insert(n) }
     }
+    private func shows(_ i: PanelItem) -> Bool { options.shows(i, host.config.name) }
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
-                Circle().fill(dot).frame(width: 7, height: 7)
+                Circle().fill(host.color).frame(width: 7, height: 7)
                 Text(host.config.name).font(.headline)
                 Spacer()
                 if host.status == .live, let s = host.sample {
                     Text("up \(duration(s.uptime))").foregroundStyle(.secondary)
                 }
+                Image(systemName: options.click == .window ? "chevron.right" : isOpen ? "chevron.up" : "chevron.down").foregroundStyle(.tertiary).font(.system(size: 9, weight: .semibold))
             }
+            .contentShape(Rectangle())
+            .onTapGesture(perform: click)
+            .help("Show programs, containers and history")
+            .accessibilityElement(children: .combine).accessibilityAddTraits(.isButton).accessibilityAction(.default, click)
             switch host.status {
-            case .live: if let s = host.sample { stats(s) }
+            case .live: if let s = host.sample { stats(s); if isOpen { details(s) } }
             case .connecting: Text("Connecting…").foregroundStyle(.secondary)
             case .offline(let m): problem("Offline, retrying", m)
             case .denied(let m):
@@ -115,6 +127,39 @@ struct HostCard: View {
         }.textFieldStyle(.roundedBorder)
     }
 
+    private func list(_ title: String, _ programs: [Program], _ value: @escaping (Program) -> String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title).foregroundStyle(.secondary)
+            ForEach(programs.prefix(5)) { p in
+                HStack(spacing: 4) {
+                    Text(p.count > 1 ? "\(p.name) ×\(p.count)" : p.name).lineLimit(1).truncationMode(.middle).help(p.name)
+                    Spacer(minLength: 2)
+                    Text(value(p)).monospacedDigit().foregroundStyle(.secondary)
+                }.accessibilityElement(children: .combine)
+            }
+        }.frame(maxWidth: .infinity, alignment: .topLeading)
+    }
+
+    /// The short version of the machine's window.
+    @ViewBuilder private func details(_ s: Sample) -> some View {
+        Divider()
+        if !s.programs.isEmpty {
+            HStack(alignment: .top, spacing: 14) {
+                list("Most CPU", s.programs.sorted { ($0.cpu ?? 0) > ($1.cpu ?? 0) }) { String(format: "%.1f%%", ($0.cpu ?? 0) * 100) }
+                list("Most memory", s.programs.sorted { $0.memory > $1.memory }) { bytes($0.memory) }
+            }
+            if !s.gpuPrograms.isEmpty { list("GPU memory", s.gpuPrograms.sorted { $0.memory > $1.memory }) { bytes($0.memory) } }
+        }
+        HStack {
+            if !s.containers.isEmpty {
+                let running = s.containers.filter { $0.state == "running" }.count
+                Text("Containers: \(running) running, \(s.containers.count - running) not").foregroundStyle(.secondary)
+            }
+            Spacer()
+            Button("More") { Windows.shared.machine(host.config.name) }.controlSize(.small).help("Open its window")
+        }
+    }
+
     @ViewBuilder private func diskIO(_ s: Sample) -> some View {
         HStack {
             Text("Disk I/O"); Spacer()
@@ -124,6 +169,13 @@ struct HostCard: View {
         ForEach(s.volumeIO) { v in
             Meter(label: v.name, value: v.busy, detail: "R \(v.read.map(bytes) ?? "–")  W \(v.write.map(bytes) ?? "–")")
         }
+        // Without volumes, as on Linux, a few drives fit with their speeds.
+        if s.volumeIO.isEmpty, s.driveIO.count <= 3 {
+            ForEach(s.driveIO) { d in Meter(label: d.name, value: d.busy, detail: "R \(d.read.map(bytes) ?? "–")  W \(d.write.map(bytes) ?? "–")") }
+        } else { drives(s) }
+    }
+
+    private func drives(_ s: Sample) -> some View {
         HStack(alignment: .bottom, spacing: 4) {
             ForEach(s.driveIO) { d in
                 VStack(spacing: 2) {
@@ -175,21 +227,28 @@ struct HostCard: View {
 
 struct Panel: View {
     @ObservedObject var store: Store
-    private var columns: Int { store.hosts.count > 3 ? 2 : 1 }
+    /// Automatic is two columns from four machines up, so the panel fits a laptop screen.
+    private var columns: Int { min(store.options.columns == 0 ? (store.hosts.count > 3 ? 2 : 1) : store.options.columns, max(1, store.hosts.count)) }
+    private var tallest: Double { (NSScreen.main?.visibleFrame.height ?? 900) - 70 }
     var body: some View {
         VStack(spacing: 8) {
             if let e = store.configError { Text(e).font(.system(size: 11)).foregroundStyle(.red) }
-            // Two columns from four machines up, so the panel fits a laptop screen.
-            HStack(alignment: .top, spacing: 8) {
-                ForEach(0..<columns, id: \.self) { c in
-                    VStack(spacing: 8) {
-                        ForEach(Array(store.hosts.enumerated()).filter { $0.offset % columns == c }.map(\.element)) { HostCard(host: $0, options: store.options) }
-                    }.frame(width: 380)
-                }
+            if store.hosts.isEmpty {
+                VStack(spacing: 8) { Text("No machines yet").foregroundStyle(.secondary); Button("Add machine…") { Windows.shared.add() } }.padding(24).frame(width: 300)
             }
+            // Scrolls when it is taller than the screen.
+            ScrollView {
+                HStack(alignment: .top, spacing: 8) {
+                    ForEach(0..<columns, id: \.self) { c in
+                        VStack(spacing: 8) {
+                            ForEach(Array(store.hosts.enumerated()).filter { $0.offset % columns == c }.map(\.element)) { HostCard(host: $0, options: store.options, expanded: $store.expanded) }
+                        }.frame(width: 380)
+                    }
+                }
+            }.scrollBounceBehavior(.basedOnSize).frame(maxHeight: tallest).fixedSize(horizontal: true, vertical: true)
             HStack {
                 Spacer()
-                Button { SettingsWindow.shared.show() } label: { Image(systemName: "gearshape") }.help("Settings").accessibilityLabel("Settings")
+                Button { Windows.shared.settings() } label: { Image(systemName: "gearshape") }.help("Settings").accessibilityLabel("Settings")
                 Button("Quit") { NSApp.terminate(nil) }
             }.controlSize(.small).font(.system(size: 11))
         }
@@ -246,9 +305,27 @@ final class Delegate: NSObject, NSApplicationDelegate {
     b.items = [.init(title: "Desktop and NAS are back online", body: ""), .init(title: "Desktop and NAS are offline", body: "No answer for over a minute.")]
     save(BannerView(banner: b).padding(20), "banner.png")
     s.alerts.blocked = !CommandLine.arguments.contains("--demo")
-    for panel in [false, true] {
-        s.tableForPanel = panel
-        save(SettingsView(store: s, alerts: s.alerts).background(Color(nsColor: .windowBackgroundColor)), panel ? "settings-panel.png" : "settings.png")
+    for t in Store.Table.allCases {
+        s.table = t
+        save(SettingsView(store: s, alerts: s.alerts).background(Color(nsColor: .windowBackgroundColor)), "settings-\(t).png")
+    }
+    // Expanded cards, without changing the saved choice.
+    s.expanded = Set(s.hosts.prefix(1).map(\.config.name))
+    if s.options.click == .expand { save(Panel(store: s).background(Color(nsColor: .windowBackgroundColor)), "panel-expanded.png") }
+    for k in NewMachine.Kind.allCases {
+        let m = AddModel(s)
+        m.new.kind = k; m.new.name = "Render box"
+        if k == .ssh { m.new.address = "render.example.com"; m.result = .key(ServerKey(line: "", fingerprint: "SHA256:" + String(repeating: "x7Kq", count: 10) + "abc", file: "")) }
+        save(AddMachineView(model: m).background(Color(nsColor: .windowBackgroundColor)), "add-\(k).png")
+    }
+    for h in s.hosts {
+        for t in MachineModel.Tab.allCases {
+            let m = MachineModel(h.config.name)
+            m.tab = t
+            let limit = Date() + 20
+            while !m.loaded, Date() < limit { RunLoop.main.run(until: Date() + 0.05) }
+            save(MachineDetail(host: h, store: s, model: m).frame(width: 640, height: 560).background(Color(nsColor: .windowBackgroundColor)), "machine-\(h.config.name)-\(t.rawValue).png")
+        }
     }
     for h in s.hosts {
         let x = h.sample
