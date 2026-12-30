@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import Foundation
 
 /// A machine is read over SSH (`ssh`: arguments for the ssh command) or, for a

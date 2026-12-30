@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import Foundation
 
 var failed = 0
@@ -15,6 +16,34 @@ check("32-bit counter wrap", g.update(["v": [104]], at: 10, wraps: true)["v"]?[0
 check("holds rate between refreshes", g.update(["v": [104]], at: 12, wraps: true)["v"]?[0] == 60)
 check("falls to zero when idle", g.update(["v": [104]], at: 40, wraps: true)["v"]?[0] == 0)
 check("volume names", SynologyReader.volumeName("/dev/vg1/volume_1") == "Volume 1" && SynologyReader.volumeName("dm-3") == "dm-3")
+
+// Offline alerts, one tick every 5 seconds from `from` to `to`. Returns every announcement.
+func play(_ t: inout OfflineTracker, _ from: Int, _ to: Int, _ live: [String: Bool], online: Bool = true) -> [String] {
+    stride(from: from, to: to, by: 5).flatMap { now -> [String] in
+        let r = t.tick(Double(now), live: live, online: online)
+        return (r.down.isEmpty ? [] : ["down " + r.down.joined(separator: "+")]) + (r.back.isEmpty ? [] : ["back " + r.back.joined(separator: "+")])
+    }
+}
+let up = ["a": true, "b": true]
+var t = OfflineTracker()
+_ = play(&t, 0, 20, up)
+check("short drop is ignored", play(&t, 20, 70, ["a": false, "b": true]) + play(&t, 70, 90, up) == [])
+let once = play(&t, 90, 300, ["a": false, "b": true])
+check("offline is announced once", once == ["down a"], once)
+check("return is announced", play(&t, 300, 320, up) == ["back a"])
+t = OfflineTracker(); _ = play(&t, 0, 20, up)
+let group = play(&t, 20, 35, ["a": false, "b": true]) + play(&t, 35, 200, ["a": false, "b": false])
+check("machines dropping together are one alert", group == ["down a+b"], group)
+t = OfflineTracker(); _ = play(&t, 0, 20, up)
+let off1 = play(&t, 20, 300, ["a": false, "b": false], online: false)
+check("quiet while the Mac has no network", off1 == [], off1)
+check("quiet when it reconnects in time", play(&t, 300, 340, ["a": false, "b": false]) + play(&t, 340, 360, up) == [])
+t = OfflineTracker(); _ = play(&t, 0, 20, up); _ = play(&t, 20, 40, ["a": false, "b": true])
+check("sleep does not count as offline", play(&t, 9000, 9040, ["a": false, "b": true]) == [])
+t = OfflineTracker()
+check("offline since launch stays quiet", play(&t, 0, 300, ["a": false, "b": true]) == [])
+t = OfflineTracker(); _ = play(&t, 0, 20, up); _ = play(&t, 20, 100, ["a": false, "b": true])
+check("muting while offline sends nothing", play(&t, 100, 200, ["b": true]) + play(&t, 200, 220, up) == [])
 
 func reader(_ u: String, _ a: String, _ p: String, _ port: UInt16) -> SynologyReader {
     SynologyReader(host: "127.0.0.1", port: port, credentials: SNMPCredentials(user: u, auth: a, priv: p))

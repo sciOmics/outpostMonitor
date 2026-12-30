@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import AppKit
 import SwiftUI
 
@@ -71,7 +72,7 @@ func menuBarIcon(_ hosts: [HostMonitor], _ options: MenuBarOptions, dark: Bool) 
     }
     // Always leave something to click.
     guard !cells.isEmpty else {
-        let i = NSImage(systemSymbolName: "server.rack", accessibilityDescription: "Outpost") ?? NSImage()
+        let i = NSImage(systemSymbolName: "server.rack", accessibilityDescription: "Outpost Monitor") ?? NSImage()
         i.isTemplate = true
         return i
     }
@@ -136,8 +137,9 @@ func menuBarIsDark() -> Bool {
     return (bar?.contentView?.effectiveAppearance ?? NSApp.effectiveAppearance).bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
 }
 
-struct MenuBarSettings: View {
+struct OptionsView: View {
     @ObservedObject var store: Store
+    @ObservedObject var alerts: Alerts
 
     private static let columns = Array(repeating: GridItem(.fixed(95), spacing: 4, alignment: .leading), count: 3)
     private func has<T>(_ path: WritableKeyPath<MenuBarOptions, Set<T>>, _ v: T, inverted: Bool = false) -> Binding<Bool> {
@@ -146,6 +148,7 @@ struct MenuBarSettings: View {
     }
     var body: some View {
         Grid(alignment: .topLeading, horizontalSpacing: 12, verticalSpacing: 8) {
+            GridRow { Text("Menu bar").fontWeight(.semibold).gridCellColumns(2) }
             GridRow {
                 Text("Style").foregroundStyle(.secondary)
                 Picker("Style", selection: $store.options.style) { ForEach(BarStyle.allCases) { Text($0.title).tag($0) } }
@@ -173,6 +176,21 @@ struct MenuBarSettings: View {
                 Text("Machines").foregroundStyle(.secondary)
                 LazyVGrid(columns: Self.columns, alignment: .leading, spacing: 4) {
                     ForEach(store.hosts) { h in Toggle(h.config.name, isOn: has(\.hidden, h.config.name, inverted: true)).lineLimit(1) }
+                }
+            }
+            GridRow { Toggle("Notify me when a machine goes offline", isOn: $alerts.enabled).fontWeight(.semibold).gridCellColumns(2).padding(.top, 4) }
+            if alerts.enabled {
+                GridRow {
+                    Text("Watch").foregroundStyle(.secondary)
+                    LazyVGrid(columns: Self.columns, alignment: .leading, spacing: 4) {
+                        ForEach(store.hosts) { h in
+                            let n = h.config.name
+                            Toggle(n, isOn: Binding(get: { !alerts.muted.contains(n) }, set: { on in if on { alerts.muted.remove(n) } else { alerts.muted.insert(n) } })).lineLimit(1)
+                        }
+                    }
+                }
+                if alerts.blocked {
+                    GridRow { Text("macOS is blocking these. Allow them in System Settings > Notifications > Outpost Monitor.").foregroundStyle(.orange).gridCellColumns(2) }
                 }
             }
         }

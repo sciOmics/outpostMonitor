@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import AppKit
 import ServiceManagement
 import SwiftUI
@@ -229,11 +230,11 @@ final class HostMonitor: ObservableObject, Identifiable {
 
 final class Store: ObservableObject {
     static let shared = Store()
-    private static let testing = CommandLine.arguments.contains("--snapshot")
+    static let testing = CommandLine.arguments.contains("--snapshot")
     private static func testValue(_ k: String) -> String? { testing ? ProcessInfo.processInfo.environment[k] : nil }
     /// Tests can use their own machine list and SNMP login instead of the real ones.
     static let configURL = testValue("OUTPOST_CONFIG").map { URL(fileURLWithPath: $0) }
-        ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/outpost/hosts.json")
+        ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/outpost-monitor/hosts.json")
     static let testCredentials: SNMPCredentials? = testValue("OUTPOST_SNMP").flatMap { try? JSONDecoder().decode(SNMPCredentials.self, from: Data($0.utf8)) }
     static let collector: Data = {
         guard let u = Bundle.main.url(forResource: "collector", withExtension: "sh"), let d = try? Data(contentsOf: u) else {
@@ -247,6 +248,7 @@ final class Store: ObservableObject {
     @Published var icon = NSImage()
     @Published var options = MenuBarOptions() { didSet { redrawIcon() } }
     @Published var showOptions = false
+    let alerts = Alerts()
     @Published var opensAtLogin = SMAppService.mainApp.status == .enabled
     private var activity: NSObjectProtocol?
 
@@ -267,6 +269,12 @@ final class Store: ObservableObject {
             self?.hosts.forEach { $0.stop() }
         }
         reload()
+        // Machines still waiting for their login details are not offline.
+        if !Self.testing {
+            alerts.begin { [weak self] in
+                Dictionary((self?.hosts ?? []).filter { $0.status != .needsSetup }.map { ($0.config.name, $0.status == .live) }, uniquingKeysWith: { a, b in a && b })
+            }
+        }
     }
 
     func reload() {

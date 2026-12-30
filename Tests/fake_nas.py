@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """snmpd pass_persist script that imitates a Synology NAS with known activity.
 
 Counters refresh every 5 seconds, as on a real NAS. Volume 1 reads 100 MB/s and

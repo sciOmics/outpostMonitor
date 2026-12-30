@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Runs on the monitored machine via `ssh host sh -s`. Read-only; exits when the
 # connection closes. Only local disks are measured, so a hung NFS or cloud mount
 # cannot stall it.

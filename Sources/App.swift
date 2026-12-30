@@ -1,6 +1,8 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import AppKit
 import ServiceManagement
 import SwiftUI
+import UserNotifications
 
 func bytes(_ v: Double) -> String {
     var v = v, i = 0
@@ -175,12 +177,12 @@ struct Panel: View {
                     }.frame(width: 380)
                 }
             }
-            if store.showOptions { MenuBarSettings(store: store) }
+            if store.showOptions { OptionsView(store: store, alerts: store.alerts) }
             HStack {
                 Toggle("Open at login", isOn: Binding(get: { store.opensAtLogin }, set: { store.setOpensAtLogin($0) }))
                     .toggleStyle(.checkbox)
                 Spacer()
-                Button("Menu bar") { store.showOptions.toggle() }
+                Button("Options") { store.showOptions.toggle() }
                 Button("Edit machines") { NSWorkspace.shared.open([Store.configURL], withApplicationAt: URL(fileURLWithPath: "/System/Applications/TextEdit.app"), configuration: .init()) }
                 Button("Reload") { store.reload() }
                 Button("Quit") { NSApp.terminate(nil) }
@@ -193,8 +195,16 @@ struct Panel: View {
 
 final class Delegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ n: Notification) {
+        // `OutpostMonitor --notification-status`: say whether macOS allows notifications, then quit.
+        if CommandLine.arguments.contains("--notification-status") {
+            UNUserNotificationCenter.current().getNotificationSettings { s in
+                print(["not asked", "denied", "allowed", "provisional"][min(3, s.authorizationStatus.rawValue)]); fflush(stdout)
+                DispatchQueue.main.async { NSApp.terminate(nil) }
+            }
+            return
+        }
         Store.shared.begin()
-        // `Outpost --snapshot <folder> [seconds]`: save the panel and icon as images, then quit.
+        // `OutpostMonitor --snapshot <folder> [seconds]`: save the panel and icon as images, then quit.
         let a = CommandLine.arguments
         if let i = a.firstIndex(of: "--snapshot"), i + 1 < a.count {
             DispatchQueue.main.asyncAfter(deadline: .now() + (i + 2 < a.count ? Double(a[i + 2]) ?? 10 : 10)) { snapshot(to: a[i + 1]); NSApp.terminate(nil) }
@@ -227,7 +237,7 @@ final class Delegate: NSObject, NSApplicationDelegate {
     @NSApplicationDelegateAdaptor(Delegate.self) var delegate
     @ObservedObject var store = Store.shared
     var body: some Scene {
-        MenuBarExtra { Panel(store: store) } label: { Image(nsImage: store.icon).accessibilityLabel("Outpost") }
+        MenuBarExtra { Panel(store: store) } label: { Image(nsImage: store.icon).accessibilityLabel("Outpost Monitor") }
             .menuBarExtraStyle(.window)
     }
 }

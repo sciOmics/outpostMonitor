@@ -1,4 +1,4 @@
-# Outpost
+# Outpost Monitor
 
 A macOS menu bar app that shows live stats for your other computers: CPU, memory,
 disks, network, temperature, NVIDIA GPUs, and disk I/O on a Synology NAS.
@@ -16,7 +16,7 @@ Needs macOS 15 on Apple silicon and the Xcode Command Line Tools.
 
 ## Machines
 
-Click **Edit machines** in the panel, or edit `~/.config/outpost/hosts.json`, then click **Reload**.
+Click **Edit machines** in the panel, or edit `~/.config/outpost-monitor/hosts.json`, then click **Reload**.
 
     [
       { "name": "My server", "ssh": ["-p", "2222", "user@server.example.com"] },
@@ -31,14 +31,20 @@ The key must not need a passphrase prompt, and the host must already be in `know
 1. DSM > Control Panel > Terminal & SNMP > SNMP: enable **SNMPv3 only**, with SHA
    authentication and AES privacy, and passwords used nowhere else.
 2. Allow UDP 161 in the DSM firewall from your Mac only.
-3. Enter the same details on the NAS card in Outpost. They are kept in the macOS keychain.
+3. Enter the same details on the NAS card in the panel. They are kept in the macOS keychain.
 
 ## Menu bar
 
-Click **Menu bar** in the panel to choose which graphs and machines are shown, whether they are
+Click **Options** in the panel to choose which graphs and machines are shown, whether they are
 bars, line graphs of the last minute, or numbers, and how they are colored:
 not at all, by graph (CPU blue, memory green, GPU purple, disk activity orange, disk space teal),
 or by level (green, orange from 75%, red from 90%).
+
+## Offline alerts
+
+You get a notification when a machine has not answered for a minute, and another when it is back.
+Machines that drop out together are announced together, and nothing is sent while the Mac itself has no
+network or has just woken up. Turn alerts off, or mute single machines, under **Options**.
 
 ## Good to know
 
@@ -58,6 +64,12 @@ or by level (green, orange from 75%, red from 90%).
 | `Resources/collector.sh` | Script run on Linux and macOS machines; read-only |
 | `Sources/Monitor.swift` | Connections and retries |
 | `Sources/MenuBar.swift` | Menu bar icon and its options |
+| `Sources/Alerts.swift` | Offline notifications |
 | `Sources/SNMP.swift` | SNMPv3 client |
 | `Sources/Synology.swift` | Turns Synology counters into rates |
 | `Sources/App.swift` | The panel |
+
+## License
+
+Copyright (C) 2026 the Outpost Monitor authors. Free software under the
+[GNU General Public License](LICENSE), version 3 or any later version. It comes with no warranty.
