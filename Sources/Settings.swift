@@ -191,6 +191,11 @@ struct SettingsView: View {
                 }.pickerStyle(.menu)
                     .help("Green, orange from 75% and red from 90%. For temperature: orange near a machine’s alert limit and red at it. Machines without the reading keep the usual color.")
                 HStack {
+                    Picker("Show at most", selection: $store.options.most) { ForEach(MenuBarOptions.mostChoices, id: \.self) { Text($0 == 0 ? "All machines" : $0 == 1 ? "1 machine" : "\($0) machines").tag($0) } }
+                        .pickerStyle(.menu).fixedSize()
+                    if store.options.most > 0 { Text("Scroll over them in the menu bar to see the others.").foregroundStyle(.secondary) }
+                }
+                HStack {
                     Picker("Color", selection: $store.options.color) { ForEach(BarColor.allCases) { Text($0.title).tag($0) } }
                         .pickerStyle(.segmented).fixedSize()
                     if store.options.color != .mono { reset }
@@ -233,7 +238,7 @@ struct SettingsView: View {
                     }.fixedSize()
                     Button("Show files") { store.showHistoryFiles() }
                 }
-                Text("One line a minute for each machine, as CSV files on this Mac. Older ones are deleted once a day. Click a machine in the panel to see its history.")
+                Text("One line a minute for each machine, as CSV files on this Mac. Older ones are deleted once a day. The graph button in the panel shows them.")
                     .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             section("General") {

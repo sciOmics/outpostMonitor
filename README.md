@@ -160,6 +160,8 @@ Each machine has its initial, or a short name you choose, and its own graphs. Cl
 - **Color names:** always, or only when a reading is high. Choose which one: CPU, memory, GPU, GPU memory, temperature,
   disk activity or disk space. Names are green, orange from 75% and red from 90%; for temperature, orange at 80% of the
   alert limit and red at the limit. Machines without that reading keep the usual color.
+- **Show at most:** how many machines appear, for when space is short. The rest become a number, such as **+3**, which
+  is orange when one of them has something to do and red when something is wrong. Scroll over the graphs to see them.
 - **Graphs:** CPU, memory, GPU, GPU memory (VRAM), temperature, disk activity (I/O) and disk space (DSK).
   Temperature shows the CPU, GPU or drive that is closest to its own alert limit, and is full at that limit.
 - **Color:** none, by graph (CPU blue, memory green, GPU purple, VRAM pink, temperature red, disk activity orange, disk space teal),

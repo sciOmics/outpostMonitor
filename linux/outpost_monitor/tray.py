@@ -5,6 +5,7 @@ The usual library for this, libayatana-appindicator, needs GTK 3 and cannot shar
 On Ubuntu a single click opens the menu and a double click opens the panel; the shell's
 AppIndicators extension decides that, not this app."""
 import os
+import time
 
 from gi.repository import Gio, GLib
 
@@ -39,11 +40,12 @@ XML = """<node>
 
 
 class Tray:
-    def __init__(self, bus, name, title, activate, items, on_available):
+    def __init__(self, bus, name, title, activate, items, on_available, on_scroll=lambda step: None):
         """`activate(token)` opens the panel; the token lets its window come to the front.
         `items`: the menu, as (label, action(token)) pairs, or None for a line between them.
-        `on_available(bool)`: whether the desktop shows tray icons at all."""
-        self.bus, self.activate, self.on_available = bus, activate, on_available
+        `on_available(bool)`: whether the desktop shows tray icons at all.
+        `on_scroll(step)`: 1 for the next machine, -1 for the one before."""
+        self.bus, self.activate, self.on_available, self.on_scroll, self.scrolled_at = bus, activate, on_available, on_scroll, 0
         self.items = {i: item for i, item in enumerate(items, 1)}
         self.token, self.shown, self.number = None, None, 0
         folder = os.path.join(GLib.get_user_runtime_dir(), name)
@@ -111,6 +113,12 @@ class Tray:
                 self.token = args[0]
             case "Activate" | "SecondaryActivate":
                 self.activate(self._take_token())
+            case "Scroll":
+                # GNOME rounds down, so a slow trackpad sends 0 for a little down or right, and -1 for a little up or left.
+                # It sends many of them, but a wheel only one for each notch.
+                if time.monotonic() - self.scrolled_at > 0.1:
+                    self.scrolled_at = time.monotonic()
+                    self.on_scroll(-1 if args[0] < 0 else 1)
             case "GetLayout":
                 i = args[0] if args[0] in known else 0
                 children = [GLib.Variant("(ia{sv}av)", (n, self._properties(n), [])) for n in self.items] if i == 0 and args[1] != 0 else []

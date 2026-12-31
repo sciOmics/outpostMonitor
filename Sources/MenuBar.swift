@@ -85,6 +85,9 @@ struct MenuBarOptions {
     var nameHeat: NameHeat { didSet { UserDefaults.standard.set(nameHeat.rawValue, forKey: "menuBarNameHeat") } }
     /// The reading that colors the names.
     var nameMetric: Graph { didSet { UserDefaults.standard.set(nameMetric.rawValue, forKey: "menuBarNameMetric") } }
+    /// How many machines the menu bar shows; 0 is all of them.
+    var most: Int { didSet { UserDefaults.standard.set(most, forKey: "menuBarMost") } }
+    static let mostChoices = Array(0...10)
     /// Names shown in the menu bar instead of a machine's initial.
     var labels: [String: String] { didSet { UserDefaults.standard.set(labels, forKey: "menuBarLabels") } }
     /// Colors chosen in place of the usual ones, as "#RRGGBB".
@@ -108,6 +111,7 @@ struct MenuBarOptions {
         place = d.string(forKey: "menuBarNamePlace").flatMap(NamePlace.init) ?? .beside
         nameHeat = d.string(forKey: "menuBarNameHeat").flatMap(NameHeat.init) ?? .off
         nameMetric = d.string(forKey: "menuBarNameMetric").flatMap(Graph.init) ?? .temperature
+        most = min(10, max(0, d.integer(forKey: "menuBarMost")))
         labels = d.dictionary(forKey: "menuBarLabels") as? [String: String] ?? [:]
         colors = d.dictionary(forKey: "menuBarColors") as? [String: String] ?? [:]
         graphs = Self.load("menuBarMachineGraphs")
@@ -148,9 +152,13 @@ struct MenuBarOptions {
 
 /// Draws each shown machine's name and its graphs. Faded when offline.
 /// - Parameter limit: a machine's alert limit; 0 is off.
-func menuBarIcon(_ hosts: [HostMonitor], _ options: MenuBarOptions, limit: (Limit, String) -> Int, dark: Bool) -> NSImage {
+/// - Parameters:
+///   - first: how far it is scrolled, when not all machines fit.
+///   - trouble: what a machine that does not fit has to say.
+func menuBarIcon(_ hosts: [HostMonitor], _ options: MenuBarOptions, limit: (Limit, String) -> Int, dark: Bool, first: Int = 0, trouble: (HostMonitor) -> Heat? = { _ in nil }) -> NSImage {
     struct Bar { var graph: Graph, value = 0.0, past: [Double] = [], text = "", level = ColorSlot.normal }
-    let cells: [(letter: String, live: Bool, heat: Heat?, bars: [Bar])] = hosts.filter { !options.hidden.contains($0.config.name) }.map { h in
+    let all = hosts.filter { !options.hidden.contains($0.config.name) }, range = shownRange(count: all.count, most: options.most, first: first)
+    var cells: [(letter: String, live: Bool, heat: Heat?, bars: [Bar])] = all.map { h in
         let live = h.status == .live
         func limits(_ l: Limit) -> Int { limit(l, h.config.name) }
         let bars = Graph.allCases.filter { options.shows($0, h.config.name) }.compactMap { g -> Bar? in
@@ -164,6 +172,12 @@ func menuBarIcon(_ hosts: [HostMonitor], _ options: MenuBarOptions, limit: (Limi
         }
         return (options.label(h.config.name), live, live ? options.nameHeat.shows(h.sample.flatMap { options.nameMetric.heat($0, limits: limits) }) : nil, bars)
     }
+    if range.count < cells.count {
+        // The number of the others, in the color of the worst of them.
+        let rest = all.indices.filter { !range.contains($0) }
+        let worst = rest.flatMap { [cells[$0].heat, trouble(all[$0])] }.compactMap { $0 }.max { $0.rawValue < $1.rawValue }
+        cells = cells[range] + [(letter: "+\(rest.count)", live: true, heat: worst == .cool ? nil : worst, bars: [])]
+    }
     // Always leave something to click.
     guard !cells.isEmpty else {
         let i = Bundle.main.url(forResource: "MenuBarIcon", withExtension: "svg").flatMap(NSImage.init(contentsOf:)) ?? NSImage()
@@ -175,17 +189,18 @@ func menuBarIcon(_ hosts: [HostMonitor], _ options: MenuBarOptions, limit: (Limi
     let ink: NSColor = mono ? .black : dark ? .white : .black
     // Numbers fill the height, so there is no room for a name under them.
     let under = options.place == .under && options.style != .numbers
-    let font = under ? NSFont.systemFont(ofSize: 7.5, weight: .semibold) : NSFont.systemFont(ofSize: 10, weight: .semibold)
+    // Without graphs there is nothing to be under.
+    let small = cells.map { under && !$0.bars.isEmpty }, fonts = small.map { NSFont.systemFont(ofSize: $0 ? 7.5 : 10, weight: .semibold) }
     // The last graph's gap is left out: the space between machines is the same for all.
     let graphs = cells.map { max(0, Double($0.bars.count) * options.style.width - (options.style == .bars ? 1 : 3)) }
-    let names = cells.map { ceil(($0.letter as NSString).size(withAttributes: [.font: font]).width) }
+    let names = zip(cells, fonts).map { ceil(($0.letter as NSString).size(withAttributes: [.font: $1]).width) }
     let widths = zip(names, graphs).map { n, g in under ? max(n, g) : n + (g > 0 ? 2 + g : 0) }
     let gap = 5.0, bottom = under ? 8.5 : 2.0, height = under ? 9.5 : 14.0
     let img = NSImage(size: NSSize(width: widths.reduce(0, +) + gap * Double(cells.count), height: 18), flipped: false) { _ in
         var x = gap / 2
         for (i, c) in cells.enumerated() {
-            (c.letter as NSString).draw(at: NSPoint(x: under ? x + (widths[i] - names[i]) / 2 : x, y: under ? -0.25 : 2), withAttributes: [
-                .font: font, .foregroundColor: c.heat?.nsColor(dark: dark) ?? ink.withAlphaComponent(c.live ? 1 : 0.4)])
+            (c.letter as NSString).draw(at: NSPoint(x: under ? x + (widths[i] - names[i]) / 2 : x, y: small[i] ? -0.25 : under ? 3 : 2), withAttributes: [
+                .font: fonts[i], .foregroundColor: c.heat?.nsColor(dark: dark) ?? ink.withAlphaComponent(c.live ? 1 : 0.4)])
             let start = under ? x + (widths[i] - graphs[i]) / 2 : x + names[i] + 2
             for (j, b) in c.bars.enumerated() {
                 let v = b.value, past = b.past

@@ -175,6 +175,15 @@ do {
     check("round chart tops", HistoryStore.roundTop(180 * mb) == 200 * mb && HistoryStore.roundTop(1010) == 1024 && HistoryStore.roundTop(0) == 1)
 } catch { check("adding machines", false, error) }
 
+check("machines that fit in the menu bar", [(5, 0, 0), (5, 5, 2), (5, 2, 0), (5, 2, 2), (5, 2, 9), (5, 2, -1), (0, 3, 1)].map { shownRange(count: $0.0, most: $0.1, first: $0.2) } == [0..<5, 0..<5, 0..<2, 2..<4, 3..<5, 0..<2, 0..<0])
+do {
+    var s = ScrollSteps()
+    check("a notch of a wheel is one machine", [s.add(0, -1, precise: false), s.add(0, 0.1, precise: false), s.add(-3, 1, precise: false), s.add(0, 0, precise: false)] == [1, -1, 1, 0])
+    check("a trackpad adds up", (0..<6).map { _ in s.add(0, -10, precise: true) } == [0, 0, 1, 0, 1, 0])
+    check("turning back starts again", [s.add(0, 23, precise: true), s.add(0, 1, precise: true), s.add(0, 60, precise: true)] == [0, -1, -2])
+    _ = s.add(0, -20, precise: true); check("so does a new gesture", s.add(-20, 0, precise: true, begins: true) == 0)
+}
+
 // History, in a folder of its own.
 let historyFolder = FileManager.default.temporaryDirectory.appendingPathComponent("outpost-history-\(ProcessInfo.processInfo.processIdentifier)")
 do {

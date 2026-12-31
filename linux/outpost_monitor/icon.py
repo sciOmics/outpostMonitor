@@ -46,12 +46,12 @@ class Layout:
         self.style = settings["menuBarStyle"] if settings["menuBarStyle"] in STYLES else "bars"
         # Numbers fill the height, so there is no room for a name under them.
         self.under = settings["menuBarNamePlace"] == "under" and self.style != "numbers"
-        self.size, self.each = 7.5 if self.under else 10, STYLES[self.style][1]
+        self.each = STYLES[self.style][1]
         self.top, self.height = (0, 9.5) if self.under else (2, 14)
         c = cairo.Context(cairo.ImageSurface(cairo.FORMAT_A8, 1, 1))
-        _font(c, self.size, True)
         self.places, x = [], GAP / 2  # x of the name, x of the first graph
         for name, _, bars, _ in cells:
+            _font(c, self.font(bars)[0], True)
             n = math.ceil(c.text_extents(name).x_advance)
             # The last graph's gap is left out: the space between machines is the same for all.
             g = max(0, len(bars) * self.each - (1 if self.style == "bars" else 3))
@@ -60,11 +60,16 @@ class Layout:
             x += width + GAP
         self.width = x - GAP / 2
 
+    def font(self, bars):
+        """Size and baseline of a name. Without graphs there is nothing to be under."""
+        return (7.5, 16.5) if self.under and bars else (10, 12.5)
+
 
 def draw(c, cells, at, settings):
     coloring, style, top, height = settings["menuBarColor"], at.style, at.top, at.height
     for (name, live, bars, heat), (name_x, start) in zip(cells, at.places):
-        _text(c, name, name_x, 16.5 if at.under else 12.5, at.size, rgb(HEAT[heat][1]) if heat else INK, 1 if live else 0.4, bold=True)
+        size, baseline = at.font(bars)
+        _text(c, name, name_x, baseline, size, rgb(HEAT[heat][1]) if heat else INK, 1 if live else 0.4, bold=True)
         for j, (graph, v, past, text, grade) in enumerate(bars):
             left = start + j * at.each
             paint = INK if coloring == "mono" else rgb(color(graph if coloring == "graph" else grade, settings))

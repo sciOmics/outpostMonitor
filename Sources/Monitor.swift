@@ -430,7 +430,29 @@ final class Store: ObservableObject {
     func redrawIcon() {
         redraw?.cancel(); redraw = nil
         redrawnAt = ProcessInfo.processInfo.systemUptime
-        icon.image = menuBarIcon(hosts, options, limit: alerts.limit, dark: menuBarIsDark())
+        icon.image = menuBarIcon(hosts, options, limit: alerts.limit, dark: menuBarIsDark(), first: firstShown, trouble: trouble)
+        scroller.on = !Self.testing && options.most > 0 && inMenuBar > options.most
+    }
+    /// How far the menu bar is scrolled, when not all machines fit.
+    private(set) var firstShown = 0
+    private var inMenuBar: Int { hosts.count { !options.hidden.contains($0.config.name) } }
+    private lazy var scroller = IconScroller { [weak self] in self?.scroll($0) }
+    func scroll(_ n: Int) {
+        func start(_ first: Int) -> Int { shownRange(count: inMenuBar, most: options.most, first: first).lowerBound }
+        let next = start(start(firstShown) + n)
+        if next != firstShown { firstShown = next; redrawIcon() }
+    }
+    /// For a machine the menu bar does not show: red for something wrong, orange for something to do, like the marks in the panel.
+    func trouble(_ h: HostMonitor) -> Heat? {
+        let name = h.config.name
+        switch h.status {
+        case .offline: return alerts.muted.contains(name) ? nil : .hot
+        case .denied: return .hot
+        case .connecting, .needsSetup: return nil
+        case .live:
+            let m = h.messages(dismissed[name])
+            return m.contains(where: \.urgent) ? .hot : !m.isEmpty && options.shows(.upkeep, name) ? .warm : nil
+        }
     }
     /// Machines report one after another, and macOS does a lot of work for each new icon, so there is one for every round.
     private func redrawIconSoon() {
