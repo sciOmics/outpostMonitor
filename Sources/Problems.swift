@@ -41,17 +41,13 @@ extension Limit {
             return l.values(s).map { (degrees: $0.1, share: $0.1 / top, heat: l.heat($0.1, limit: limit)) }
         }.max { $0.share < $1.share }
     }
-    /// The worst of a machine's CPU, GPU and drives, each by its own limit. Nil when it reports no temperature.
-    static func hottest(_ s: Sample, limits: (Limit) -> Int) -> Heat? {
-        hottestPart(s, limits: limits)?.heat
-    }
 }
 
-/// Whether temperatures color the names in the menu bar.
+/// Whether a reading, such as the temperature, colors the names in the menu bar.
 enum NameHeat: String, CaseIterable, Identifiable {
     case off, always, warm
     var id: String { rawValue }
-    var title: String { switch self { case .off: "Off"; case .always: "Always"; case .warm: "Only when warm or hot" } }
+    var title: String { switch self { case .off: "Off"; case .always: "Always"; case .warm: "Only when high" } }
     func shows(_ h: Heat?) -> Heat? { self == .off || self == .warm && h == .cool ? nil : h }
 }
 

@@ -183,8 +183,13 @@ struct SettingsView: View {
                         .pickerStyle(.segmented).fixedSize().disabled(store.options.style == .numbers)
                     if store.options.style == .numbers { Text("Always beside numbers").foregroundStyle(.secondary) }
                 }
-                Picker("Color names by temperature", selection: $store.options.nameHeat) { ForEach(NameHeat.allCases) { Text($0.title).tag($0) } }
-                    .pickerStyle(.menu).fixedSize().help("By the hottest of its CPU, GPU and drives. Machines without a temperature keep the usual color.")
+                HStack {
+                    Picker("Color names", selection: $store.options.nameHeat) { ForEach(NameHeat.allCases) { Text($0.title).tag($0) } }.fixedSize()
+                    if store.options.nameHeat != .off {
+                        Picker("by", selection: $store.options.nameMetric) { ForEach(Graph.allCases) { Text($0.title).tag($0) } }.fixedSize()
+                    }
+                }.pickerStyle(.menu)
+                    .help("Green, orange from 75% and red from 90%. For temperature: orange near a machine’s alert limit and red at it. Machines without the reading keep the usual color.")
                 HStack {
                     Picker("Color", selection: $store.options.color) { ForEach(BarColor.allCases) { Text($0.title).tag($0) } }
                         .pickerStyle(.segmented).fixedSize()

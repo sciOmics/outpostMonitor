@@ -17,6 +17,8 @@ enum ColorSlot: String, CaseIterable, Identifiable {
 
 /// Colors for temperatures. The system's own are too pale to read as text on a light card.
 extension Heat {
+    /// Of a reading other than a temperature, where 1 is full.
+    init(share: Double) { self = switch ColorSlot.level(share) { case .critical: .hot; case .high: .warm; default: .cool } }
     func nsColor(dark: Bool) -> NSColor {
         let (onLight, onDark) = switch self { case .cool: ("#1B7A38", "#32D74B"); case .warm: ("#B25000", "#FF9F0A"); case .hot: ("#C9201A", "#FF6961") }
         return NSColor(hex: dark ? onDark : onLight)!
