@@ -2,20 +2,20 @@
 """A machine's window: programs, containers, health, history and events. Mirrors Machine.swift."""
 import threading
 import time
+from datetime import datetime
 
+import cairo
 from gi.repository import Adw, Gio, GLib, Gtk, Pango, PangoCairo
 
-from .history import DAY, METRICS, points, round_top, ticks
+from .history import CHOICES, SHOWN, Period, points, round_top, ticks
 from .icon import rgb, rounded
 from .monitor import HostMonitor
-from .panel import BLUE, DOTS, MessageRow, box, label, set_text, switch
-from .view import bytes_text, containers, health, percent, programs, summary
+from .panel import BLUE, DOTS, MessageRow, box, icon_button, label, set_text, switch
+from .view import LEVELS, bytes_text, containers, health, percent, programs, summary
 
 TABS = {"programs": "Programs", "containers": "Containers", "health": "Health", "history": "History", "events": "Events"}
 ORDERS = {"cpu": "CPU", "memory": "Memory", "gpu": "GPU memory"}
 CONTAINER_ORDERS = {"state": "Status", "cpu": "CPU", "memory": "Memory"}
-# Title, length, and seconds for each point, which makes about 170 to 290 points.
-SPANS = {"day": ("24 hours", DAY, 300), "week": ("7 days", 7 * DAY, 3600), "month": ("30 days", 30 * DAY, 14400)}
 
 
 def _when(t):
@@ -60,14 +60,46 @@ class Table(Gtk.Grid):
                 w.set_visible(y < len(rows) and x < len(rows[y]))
 
 
+class DateButton(Gtk.MenuButton):
+    """A day and time, which open below it to be changed."""
+
+    def __init__(self, title, chosen):
+        super().__init__(valign=Gtk.Align.CENTER, tooltip_text=title)
+        self.title, self.quiet = title, False
+        self.day = Gtk.Calendar()
+        self.hour, self.minute = (Gtk.SpinButton.new_with_range(0, top, step) for top, step in ((23, 1), (59, 5)))
+
+        def changed(*_):
+            if not self.quiet:
+                d = self.day.get_date()
+                chosen(datetime(d.get_year(), d.get_month(), d.get_day_of_month(), self.hour.get_value_as_int(), self.minute.get_value_as_int()).timestamp())
+        for spin, name in ((self.hour, "Hour"), (self.minute, "Minute")):
+            spin.set_wrap(True)
+            spin.set_width_chars(2)
+            spin.update_property([Gtk.AccessibleProperty.LABEL], [name])
+            spin.connect("output", lambda b: b.set_text(f"{b.get_value_as_int():02d}") or True)
+            spin.connect("value-changed", changed)
+        self.day.connect("day-selected", changed)
+        self.set_popover(Gtk.Popover(child=box(self.day, box(self.hour, label(":"), self.minute, halign=Gtk.Align.CENTER), vertical=True)))
+
+    def set_time(self, t):
+        d, self.quiet = datetime.fromtimestamp(t), True
+        self.set_label(_when(t))
+        self.update_property([Gtk.AccessibleProperty.LABEL], [f"{self.title} {_when(t)}"])
+        self.day.select_day(GLib.DateTime.new_local(d.year, d.month, d.day, 0, 0, 0))
+        self.hour.set_value(d.hour)
+        self.minute.set_value(d.minute)
+        self.quiet = False
+
+
 class Chart(Gtk.Box):
     LEFT, BOTTOM = 58, 18  # room for the texts beside and below the graph
 
-    def __init__(self, metric, found, start, end, bucket, hover):
-        """`hover(time)` is called with the time under the pointer, or None when it leaves."""
+    def __init__(self, metric, found, start, end, bucket, levels, hover):
+        """`levels`: where the line turns orange and red, or None. `hover(time)` is called with the time under the pointer, or None when it leaves."""
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=4, width_request=270)
         self.metric, self.points, self.start, self.end, self.bucket, self.at = metric, found, start, end, bucket, None
-        peak = max(p.peak for p in found)
+        self.levels, peak = levels, max(p.peak for p in found)
         self.top = round_top(peak) if metric.unit == "B/s" else max(100, peak)
         mean = sum(p.mean for p in found) / len(found)
         self.usual = f"average {_text(metric, mean)}, peak {_text(metric, peak)}"
@@ -128,11 +160,19 @@ class Chart(Gtk.Box):
         for t, words in ticks(self.start, self.end):
             rule(x(t), y(self.top), x(t), y(0), 0.12)
             text(words, center=x(t), top=h + 1)
+        def paint(normal=1.0, strong=1.0):
+            """Blue, orange where it is high and red where it is critical, by height."""
+            colors = cairo.LinearGradient(0, y(0), 0, y(self.top))
+            at = [0, *(min(1, v / self.top) for v in self.levels or (self.top, self.top)), 1]
+            for i, (color, alpha) in enumerate(((BLUE, normal), (rgb(LEVELS["high"]), strong), (rgb(LEVELS["critical"]), strong))):
+                colors.add_color_stop_rgba(at[i], *color, alpha)
+                colors.add_color_stop_rgba(at[i + 1], *color, alpha)
+            c.set_source(colors)
         for part in sorted({p.part for p in self.points}):
             line = [p for p in self.points if p.part == part]
             if len(line) == 1:
                 rounded(c, x(line[0].time) - 1, y(line[0].mean) - 1, 2, 2, 1)
-                c.set_source_rgb(*BLUE)
+                paint()
                 c.fill()
                 continue
             for p in line:
@@ -140,24 +180,24 @@ class Chart(Gtk.Box):
             for p in reversed(line):
                 c.line_to(x(p.time), y(p.mean))
             c.close_path()
-            c.set_source_rgba(*BLUE, 0.2)
+            paint(0.2, 0.45)
             c.fill()
             for p in line:
                 c.line_to(x(p.time), y(p.mean))
             c.set_line_width(1.5)
-            c.set_source_rgb(*BLUE)
+            paint()
             c.stroke()
         if self.at:
             rule(x(self.at.time), y(self.top), x(self.at.time), y(0), 0.5)
 
 
 class MachineWindow(Adw.Window):
-    def __init__(self, app, name):
+    def __init__(self, app, name, tab=None):
         super().__init__(application=app, title=name, default_width=680, default_height=600)
         self.app, self.name = app, name
-        self.tab, self.order, self.container_order, self.span = None, "cpu", "state", "day"
+        self.tab, self.order, self.container_order, self.period = tab, "cpu", "state", Period()
         self.shown = self.events = self.cancel = None  # what the page below was made for
-        self.charts, self.found, self.range = [], [], (0, 1)
+        self.charts, self.found, self.range, self.bucket, self.oldest = [], [], (0, 1), 300, None
         self.loaded, self.asked = False, 0
         self.dot = Gtk.DrawingArea(content_width=8, content_height=8, valign=Gtk.Align.CENTER)
         self.dot.set_draw_func(self._draw_dot)
@@ -263,9 +303,18 @@ class MachineWindow(Adw.Window):
             self.hovered = label("", "dim-label", "numeric", x=1.0, hexpand=True)
             self.export = Gtk.Button(label="Export CSV…")
             self.export.connect("clicked", self._export)
-            self.page.append(box(switch({k: v[0] for k, v in SPANS.items()}, self.span, self._choose_span), self.hovered, self.export))
+            self.page.append(box(switch({k: v[0] for k, v in CHOICES.items()}, self.period.choice, lambda k: self._move(self.period.choose, k)), self.hovered, self.export))
+            self.earlier = icon_button("go-previous-symbolic", "Earlier", lambda _: self._move(self.period.earlier))
+            self.later = icon_button("go-next-symbolic", "Later", lambda _: self._move(self.period.later))
+            self.dates = label("", "numeric")
+            self.start, self.end = DateButton("From", lambda t: self._move(self.period.set_start, t)), DateButton("To", lambda t: self._move(self.period.set_end, t))
+            self.custom = box(label("From"), self.start, label("to"), self.end)
+            self.latest = Gtk.Button(label="Latest", valign=Gtk.Align.CENTER)
+            self.latest.connect("clicked", lambda _: self._move(self.period.latest))
+            self.page.append(box(self.earlier, self.later, self.dates, self.custom, self.latest))
             self.history = box(vertical=True, vexpand=True)
             self.page.append(self.history)
+            self.page.append(label("Orange from 75% and red from 90%. Temperatures: orange near this machine’s alert limit, red at it.", "dim-label", "caption", wrap=True))
             self._show_history()
         else:
             self._show_events()
@@ -322,12 +371,12 @@ class MachineWindow(Adw.Window):
             self.cancel()
         self.cancel = self.app.loop.later(60, self.load)
         self.asked += 1
-        ask, store, (_, length, bucket), now = self.asked, self.app.store.history, SPANS[self.span], time.time()
+        ask, store, bucket, (start, end) = self.asked, self.app.store.history, self.period.bucket, self.period.range(time.time())
 
-        def show(found, events):
+        def show(found, events, oldest):
             if ask != self.asked:
                 return
-            self.found, self.range, self.loaded = found, (now - length, now), True
+            self.found, self.range, self.bucket, self.oldest, self.loaded = found, (start, end), bucket, oldest, True
             if self.shown[1] == "history":
                 self._show_history()
             if events != self.events:
@@ -336,31 +385,51 @@ class MachineWindow(Adw.Window):
                     self._show_events()
 
         def read():
-            readings = store.readings(self.name, now - length, now)
-            found = [(m, p) for m in METRICS if (p := points(readings, m, bucket))]
+            readings = store.readings(self.name, start, end)
+            found = [(m, p) for m in SHOWN if (p := points(readings, m, bucket))]
             events = store.events(self.name)[:-501:-1]
-            self.app.loop.post(lambda: show(found, events))
+            oldest = store.oldest(self.name)
+            self.app.loop.post(lambda: show(found, events, oldest))
         if store:
             threading.Thread(target=read, daemon=True).start()
         else:
-            show([], [])
+            show([], [], None)
 
-    def _choose_span(self, span):
-        self.span = span
+    def show_tab(self, tab):
+        self._choose(tab=tab)
+
+    def _move(self, change, *to):
+        """Changes the time that is shown."""
+        change(*to, time.time())
+        self._show_dates()
         self.load()
 
+    def _show_dates(self):
+        now, custom = time.time(), self.period.choice == "custom"
+        start, end = self.period.range(now)
+        self.earlier.set_sensitive(self.oldest is not None and start > self.oldest)
+        self.later.set_sensitive(not self.period.is_latest(now))
+        self.latest.set_visible(not self.period.is_latest(now))
+        self.dates.set_text(f"{_when(start)} – {_when(end)}")
+        self.dates.set_visible(not custom)
+        self.custom.set_visible(custom)
+        self.start.set_time(start)
+        self.end.set_time(end)
+
     def _show_history(self):
+        self._show_dates()
         old = self.history.get_first_child()
         place = old.get_vadjustment().get_value() if isinstance(old, Gtk.ScrolledWindow) else 0
         if old:
             self.history.remove(old)
         self.export.set_sensitive(bool(self.found))
         self.hovered.set_text("")
-        self.charts = [Chart(m, p, *self.range, SPANS[self.span][2], self._hover) for m, p in self.found]
+        self.charts = [Chart(m, p, *self.range, self.bucket, m.levels(lambda x: self.app.store.settings.limit(x, self.name)), self._hover) for m, p in self.found]
         if not self.charts:
             self.history.append(label(
                 "Loading…" if not self.loaded else "History is switched off in Settings." if self.app.store.settings["historyDays"] == 0
-                else "Nothing saved yet. Outpost Monitor saves a reading every minute while it is running.", "dim-label", x=0.5, wrap=True, vexpand=True))
+                else "Nothing saved yet. Outpost Monitor saves a reading every minute while it is running." if self.oldest is None
+                else "Nothing saved for this time. Outpost Monitor saves readings only while it is running.", "dim-label", x=0.5, wrap=True, vexpand=True))
             return
         flow = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, homogeneous=True, max_children_per_line=3, column_spacing=20, row_spacing=16, margin_end=12,
                            valign=Gtk.Align.START)
@@ -388,15 +457,15 @@ class MachineWindow(Adw.Window):
         self.page.append(_scroll(table))
 
     def _export(self, _):
-        title, length, _ = SPANS[self.span]
-        now = time.time()
+        start, end = self.period.range(time.time())
+        days = " to ".join(sorted({time.strftime("%Y-%m-%d", time.localtime(t)) for t in (start, end)}))
 
         def tell(text):
             self.app.loop.post(lambda: self.toasts.add_toast(Adw.Toast(title=text, use_markup=False)))
 
         def write(file):
             try:
-                text = self.app.store.history.export(self.name, now - length, now)
+                text = self.app.store.history.export(self.name, start, end)
                 file.replace_contents(text.encode(), None, False, Gio.FileCreateFlags.REPLACE_DESTINATION, None)
                 tell(f"Saved {file.get_basename()}")
             except GLib.Error as e:
@@ -409,4 +478,4 @@ class MachineWindow(Adw.Window):
                 return  # canceled
             threading.Thread(target=write, args=(file,), daemon=True).start()
         name = self.name.replace("/", "-")
-        Gtk.FileDialog(initial_name=f"{name} {title}.csv").save(self, None, chosen)
+        Gtk.FileDialog(initial_name=f"{name} {days}.csv").save(self, None, chosen)

@@ -7,63 +7,69 @@ import SwiftUI
 final class MachineModel: ObservableObject {
     enum Tab: String, CaseIterable, Identifiable { case programs = "Programs", containers = "Containers", health = "Health", history = "History", events = "Events"; var id: String { rawValue } }
     enum Order: String, CaseIterable, Identifiable { case cpu = "CPU", memory = "Memory", gpu = "GPU memory"; var id: String { rawValue } }
-    enum Span: String, CaseIterable, Identifiable {
-        case day = "24 hours", week = "7 days", month = "30 days"
-        var id: String { rawValue }
-        var seconds: Double { switch self { case .day: 86400; case .week: 7 * 86400; case .month: 30 * 86400 } }
-        /// About 170 to 290 points, whatever the span.
-        var bucket: Double { switch self { case .day: 300; case .week: 3600; case .month: 14400 } }
-    }
     enum ContainerOrder: String, CaseIterable, Identifiable { case state = "Status", cpu = "CPU", memory = "Memory"; var id: String { rawValue } }
     let name: String
     @Published var tab: Tab?
     @Published var containerOrder = ContainerOrder.state
     @Published var order = Order.cpu
-    @Published var span = Span.day { didSet { load() } }
+    @Published var period = Period() { didSet { if period != oldValue { load() } } }
     @Published var hover: Date?
     @Published var charts: [(Metric, [Point])] = []
     @Published var range = Date.distantPast...Date()
+    @Published var bucket = 300.0
+    /// The first day with readings.
+    @Published var oldest: Double?
     @Published var events: [LogEvent] = []
     @Published var loaded = false
     private var timer: Timer?, asked = 0
 
-    init(_ name: String) {
-        self.name = name
+    /// Of the open windows, so that a button can change the tab of one.
+    static let open = NSMapTable<NSString, MachineModel>.strongToWeakObjects()
+
+    init(_ name: String, _ tab: Tab? = nil) {
+        self.name = name; self.tab = tab
+        Self.open.setObject(self, forKey: name as NSString)
         load()
         timer = .scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in self?.load() }
     }
     deinit { timer?.invalidate() }
+    /// Its window is closed. The system may keep the view, and with it this, for longer.
+    func stop() {
+        timer?.invalidate(); asked += 1; charts = []; events = []
+        if Self.open.object(forKey: name as NSString) === self { Self.open.removeObject(forKey: name as NSString) }
+    }
 
     func load() {
         guard let h = Store.shared.history else { loaded = true; return }
         asked += 1
-        let ask = asked, name = name, span = span, now = Date().timeIntervalSince1970
+        let ask = asked, name = name, bucket = period.bucket, range = period.range(Date().timeIntervalSince1970)
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let r = h.readings(name, from: now - span.seconds, to: now)
-            let charts = Metric.allCases.map { ($0, HistoryStore.points(r, $0, bucket: span.bucket)) }.filter { !$0.1.isEmpty }
+            let r = h.readings(name, from: range.lowerBound, to: range.upperBound), oldest = h.oldest(name)
+            let charts = Metric.shown.map { ($0, HistoryStore.points(r, $0, bucket: bucket)) }.filter { !$0.1.isEmpty }
             let events = Array(h.events(name).reversed().prefix(500))
             RunLoop.main.perform(inModes: [.common]) {
                 guard let self, self.asked == ask else { return }
-                self.charts = charts; self.events = events; self.loaded = true
-                self.range = Date(timeIntervalSince1970: now - span.seconds)...Date(timeIntervalSince1970: now)
+                self.charts = charts; self.events = events; self.bucket = bucket; self.oldest = oldest; self.loaded = true
+                self.range = Date(timeIntervalSince1970: range.lowerBound)...Date(timeIntervalSince1970: range.upperBound)
             }
         }
     }
 
     func export() {
         guard let h = Store.shared.history else { return }
-        let p = NSSavePanel(), now = Date().timeIntervalSince1970
-        p.nameFieldStringValue = "\(name) \(span.rawValue).csv"
+        let p = NSSavePanel(), range = period.range(Date().timeIntervalSince1970)
+        let days = [range.lowerBound, range.upperBound].map { Date(timeIntervalSince1970: $0).formatted(.iso8601.year().month().day().dateSeparator(.dash)) }
+        p.nameFieldStringValue = "\(name) \(days[0] == days[1] ? days[0] : "\(days[0]) to \(days[1])").csv"
         p.allowedContentTypes = [.commaSeparatedText]
         guard p.runModal() == .OK, let url = p.url else { return }
-        do { try Data(h.export(name, from: now - span.seconds, to: now).utf8).write(to: url, options: .atomic) } catch { NSAlert(error: error).runModal() }
+        do { try Data(h.export(name, from: range.lowerBound, to: range.upperBound).utf8).write(to: url, options: .atomic) } catch { NSAlert(error: error).runModal() }
     }
 }
 
 struct MachineView: View {
     @ObservedObject var store: Store
     @StateObject private var model: MachineModel
-    init(store: Store, name: String) { self.store = store; _model = StateObject(wrappedValue: MachineModel(name)) }
+    init(store: Store, name: String, tab: MachineModel.Tab? = nil) { self.store = store; _model = StateObject(wrappedValue: MachineModel(name, tab)) }
     var body: some View {
         if let h = store.hosts.first(where: { $0.config.name == model.name }) { MachineDetail(host: h, store: store, model: model) } else {
             Text("\(model.name) is no longer in the machine list.").foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -269,11 +275,19 @@ struct MachineDetail: View {
         switch m.unit { case .percent: "\(Int(v.rounded()))%"; case .celsius: "\(Int(v.rounded()))°C"; case .bytesPerSecond: "\(bytes(v))/s" }
     }
 
+    /// Blue, orange where it is high and red where it is critical, by height. `strong` is for the last two.
+    private func paint(_ m: Metric, _ top: Double, _ opacity: Double = 1, _ strong: Double = 1) -> LinearGradient {
+        let blue = Color.accentColor.opacity(opacity), orange = Color(nsColor: ColorSlot.high.usual).opacity(strong), red = Color(nsColor: ColorSlot.critical.usual).opacity(strong)
+        let at = m.levels { store.alerts.limit($0, host.config.name) }.map { [$0.high, $0.critical] } ?? [top, top], h = at.map { min(1, $0 / top) }
+        return LinearGradient(stops: [.init(color: blue, location: 0), .init(color: blue, location: h[0]), .init(color: orange, location: h[0]),
+                                      .init(color: orange, location: h[1]), .init(color: red, location: h[1]), .init(color: red, location: 1)], startPoint: .bottom, endPoint: .top)
+    }
+
     private func chart(_ m: Metric, _ points: [Point]) -> some View {
         let at = model.hover.flatMap { h in points.min { abs($0.time.timeIntervalSince(h)) < abs($1.time.timeIntervalSince(h)) } }
-            .flatMap { p in abs(p.time.timeIntervalSince(model.hover!)) <= model.span.bucket * 2 ? p : nil }
+            .flatMap { p in abs(p.time.timeIntervalSince(model.hover!)) <= model.bucket * 2 ? p : nil }
         let peak = points.map(\.peak).max() ?? 0, top = m.unit == .bytesPerSecond ? HistoryStore.roundTop(peak) : max(100, peak)
-        let peaks = model.span.bucket > 60
+        let peaks = model.bucket > 60
         return VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Text(m.title).fontWeight(.medium)
@@ -283,15 +297,15 @@ struct MachineDetail: View {
             }.font(.system(size: 11)).monospacedDigit()
             Chart {
                 ForEach(points) { p in
-                    if peaks { AreaMark(x: .value("Time", p.time), yStart: .value("Average", p.mean), yEnd: .value("Peak", p.peak), series: .value("Part", p.part)).foregroundStyle(Color.accentColor.opacity(0.2)) }
-                    LineMark(x: .value("Time", p.time), y: .value(m.title, p.mean), series: .value("Part", p.part)).foregroundStyle(Color.accentColor).lineStyle(StrokeStyle(lineWidth: 1.5, lineJoin: .round))
+                    if peaks { AreaMark(x: .value("Time", p.time), yStart: .value("Average", p.mean), yEnd: .value("Peak", p.peak), series: .value("Part", p.part)).foregroundStyle(paint(m, top, 0.2, 0.45)).alignsMarkStylesWithPlotArea() }
+                    LineMark(x: .value("Time", p.time), y: .value(m.title, p.mean), series: .value("Part", p.part)).foregroundStyle(paint(m, top)).alignsMarkStylesWithPlotArea().lineStyle(StrokeStyle(lineWidth: 1.5, lineJoin: .round))
                 }
                 if let at { RuleMark(x: .value("Time", at.time)).foregroundStyle(.secondary).lineStyle(StrokeStyle(lineWidth: 1)) }
             }
             .chartXScale(domain: model.range).chartYScale(domain: 0...top)
             .chartXSelection(value: $model.hover)
             .chartYAxis { AxisMarks(position: .leading, values: [0, top / 2, top]) { v in AxisGridLine(); AxisValueLabel { if let d = v.as(Double.self) { Text(d == 0 && m.unit == .bytesPerSecond ? "0" : text(m, d).replacingOccurrences(of: "/s", with: "")) } } } }
-            .chartXAxis { AxisMarks(values: .automatic(desiredCount: 4)) { _ in AxisGridLine(); AxisValueLabel(format: model.span == .day ? .dateTime.hour().minute() : .dateTime.month(.abbreviated).day()) } }
+            .chartXAxis { AxisMarks(values: .automatic(desiredCount: 4)) { _ in AxisGridLine(); AxisValueLabel(format: model.range.upperBound.timeIntervalSince(model.range.lowerBound) <= 86400 ? .dateTime.hour().minute() : .dateTime.month(.abbreviated).day()) } }
             .frame(height: 90)
         }
     }
@@ -299,19 +313,40 @@ struct MachineDetail: View {
     private var history: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Picker("Range", selection: $model.span) { ForEach(MachineModel.Span.allCases) { Text($0.rawValue).tag($0) } }.pickerStyle(.segmented).labelsHidden().fixedSize()
+                Picker("Period", selection: Binding(get: { model.period.choice }, set: { model.period.choose($0, Date().timeIntervalSince1970) })) { ForEach(Period.Choice.allCases) { Text($0.rawValue).tag($0) } }.pickerStyle(.segmented).labelsHidden().fixedSize()
                 if let h = model.hover { Text(h.formatted(date: .abbreviated, time: .shortened)).foregroundStyle(.secondary) }
                 Spacer()
                 Button("Export CSV…") { model.export() }.disabled(model.charts.isEmpty)
             }
+            when
             if model.charts.isEmpty {
-                Text(store.keepDays == 0 ? "History is switched off in Settings." : model.loaded ? "Nothing saved yet. Outpost saves a reading every minute while it is running." : "Loading…")
+                Text(store.keepDays == 0 ? "History is switched off in Settings." : !model.loaded ? "Loading…" : model.oldest == nil ? "Nothing saved yet. Outpost saves a reading every minute while it is running." : "Nothing saved for this time. Outpost saves readings only while it is running.")
                     .foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollView {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 270), spacing: 20, alignment: .top)], spacing: 16) { ForEach(model.charts, id: \.0) { chart($0.0, $0.1) } }.padding(.trailing, 12)
                 }
+                Text("Orange from 75% and red from 90%. Temperatures: orange near this machine’s alert limit, red at it.").font(.system(size: 11)).foregroundStyle(.secondary)
             }
+        }
+    }
+
+    /// The time that is shown, with buttons to go back and forward.
+    private var when: some View {
+        let now = Date().timeIntervalSince1970, range = model.period.range(now), dates = Date(timeIntervalSince1970: range.lowerBound)..<Date(timeIntervalSince1970: range.upperBound)
+        func date(_ title: String, _ d: Date, _ set: @escaping (Double) -> Void) -> some View {
+            DatePicker(title, selection: Binding(get: { d }, set: { set($0.timeIntervalSince1970) }), in: ...Date(), displayedComponents: [.date, .hourAndMinute]).fixedSize()
+        }
+        return HStack(spacing: 6) {
+            Button { model.period.earlier(Date().timeIntervalSince1970) } label: { Image(systemName: "chevron.left") }
+                .help("Earlier").accessibilityLabel("Earlier").disabled(range.lowerBound <= model.oldest ?? .infinity)
+            Button { model.period.later(Date().timeIntervalSince1970) } label: { Image(systemName: "chevron.right") }
+                .help("Later").accessibilityLabel("Later").disabled(model.period.isLatest(now))
+            if model.period.choice == .custom {
+                date("From", dates.lowerBound) { model.period.start(at: $0, Date().timeIntervalSince1970) }
+                date("to", dates.upperBound) { model.period.end(at: $0, Date().timeIntervalSince1970) }
+            } else { Text(dates.formatted(.interval.month(.abbreviated).day().hour().minute())).monospacedDigit() }
+            if !model.period.isLatest(now) { Button("Latest") { model.period.latest(Date().timeIntervalSince1970) } }
         }
     }
 

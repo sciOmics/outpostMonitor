@@ -339,6 +339,66 @@ class History(unittest.TestCase):
             f.write("time,new,memory,cpu\n2026-12-30T00:01:00Z,1.0,25.0,12.5\n2026-12-30T00:02:00Z,1.0,,13.0\nbroken")
         self.assertEqual([r.values[:3] for r in self.h.readings("NAS", self.DAY, self.DAY + 3600)], [[12.5, 25.0, None], [13.0, None, None]])
 
+    def test_day_from_an_older_version(self):
+        day, h = self.DAY, self.h
+        os.makedirs(h.folder("A"))
+        with open(h.folder("A") + "/2026-12-30.csv", "w") as f:
+            f.write("time,cpu,memory,gpu,cpu_temp,gpu_temp,disk_busy,disk_read,disk_write,net_in,net_out\n2026-12-30T00:01:00Z,12.5,,3.0,,,,,,,7.0\n")
+        self.assertTrue(history.HEADER.startswith("time,cpu,memory,gpu,cpu_temp,gpu_temp,disk_busy,disk_read,disk_write,net_in,net_out,"), "new columns come last")
+        for m in (5, 6, 7):
+            h.add("A", model.Sample(cpu=0.5, tx=9, gpus=[model.GPU(0.1, 6, 24, 50)]), day + m * 60)
+        out = next(i for i, m in enumerate(history.METRICS) if m.key == "net_out")
+        self.assertEqual([(r.values[0], r.values[out], r.values[-1]) for r in h.readings("A", day, day + 3600)], [(12.5, 7, None), (50, 9, 25), (50, 9, 25)])
+        self.assertEqual((h.oldest("A"), h.oldest("nobody")), (day, None))
+        self.assertEqual(sorted(m.key for m in history.SHOWN), sorted(m.key for m in history.METRICS))
+
+    def test_colors_of_graphs(self):
+        at = {m.key: m.levels(lambda limit: 0 if limit.key == "gpuTemp" else 60) for m in history.METRICS}
+        self.assertEqual((at["cpu"], at["gpu_memory"], at["cpu_temp"], at["net_in"]), ((75, 90), (75, 90), (48, 60), None))
+        self.assertEqual([round(v, 1) for v in at["gpu_temp"]], [69.6, 87], "a limit that is off")
+
+    def test_periods(self):
+        """The same steps as in Tests/main.swift. The clock says 1,000,000."""
+        now, p = 1_000_000, history.Period()
+
+        def at(start, end):
+            self.assertEqual(p.range(now), (start, end))
+        at(now - 86400, now)
+        self.assertTrue(p.is_latest(now))
+        p.earlier(now)
+        p.earlier(now)
+        at(now - 3 * 86400, now - 2 * 86400)
+        self.assertFalse(p.is_latest(now))
+        p.later(now)
+        p.later(now)
+        self.assertIsNone(p.end, "back to moving along")
+        p.earlier(now)
+        p.choose("hour", now)
+        at(now - 3600, now)
+        p.earlier(now)
+        p.choose("custom", now)
+        at(992_760, 996_360)
+        p.set_start(900_000, now)
+        at(900_000, 996_360)
+        p.set_end(950_000, now)
+        at(900_000, 950_000)
+        p.set_start(960_000, now)
+        at(960_000, now)
+        p.set_end(950_000, now)
+        at(910_000, 950_000)
+        p.later(now)
+        at(950_000, 990_000)
+        p.later(now)
+        at(960_000, now)
+        p.set_start(now + 500, now)
+        at(now - 60, now)
+        buckets = []
+        for choice in history.CHOICES:
+            p = history.Period()
+            p.choose(choice, now)
+            buckets.append(p.bucket)
+        self.assertEqual(buckets, [60, 120, 300, 3600, 14400, 300])
+
     def test_folder_names(self):
         for name in ("../x", ".", "/etc", "a\0b", ""):
             self.assertEqual(os.path.dirname(os.path.abspath(self.h.folder(name))), self.h.root, name)
@@ -348,6 +408,9 @@ class History(unittest.TestCase):
         for days, step in ((1, 6), (7, 48), (30, 168)):
             marks = history.ticks(self.DAY - days * 86400, self.DAY)
             self.assertTrue(3 <= len(marks) <= 6, marks)
+        for minutes in (1, 2, 7, 60, 360, 600, 1440, 3000, 5000, 10080, 43200, 525600):
+            marks = history.ticks(self.DAY - minutes * 60, self.DAY)
+            self.assertTrue(1 <= len(marks) <= 6, (minutes, marks))
 
 
 class Adding(unittest.TestCase):

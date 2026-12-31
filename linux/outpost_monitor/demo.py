@@ -77,7 +77,7 @@ def history(store):
         job, r = 1.0 if sin(x / 5.3) > 0.1 else 0.0, sin(m / 77) * sin(m / 311)
         store.add("Desktop", Sample(
             cpu=0.08 + 0.72 * job + 0.08 * r, mem_total=100, mem_avail=72 - 34 * job - 4 * r, temp=48 + 27 * job + 4 * r,
-            gpus=[GPU(max(0, 0.02 + 0.9 * job + 0.06 * r), 0, 0, 41 + 30 * job + 3 * r)],
+            gpus=[GPU(max(0, 0.02 + 0.9 * job + 0.06 * r), 8 + 74 * job + 5 * r, 100, 41 + 30 * job + 3 * r)],
             drive_io=[DiskIO("nvme0n1", 3e8 * max(0, 0.1 + 0.6 * job * abs(r)), 9e7 * max(0.02, abs(r)), 0.05 + 0.4 * job * abs(r))],
             rx=4e6 * (0.2 + abs(r)), tx=9e5 * (0.3 + abs(sin(m / 190)))), t)
     for hours, text in ((200, "/data is 90% full"), (31, "CPU is at 96°C"), (30.6, "CPU is back to 88°C"), (9, "Offline"), (8, "Back online"),

@@ -11,7 +11,7 @@ enum Demo {
             let x = (m - start) / 3600, job = sin(x / 5.3) > 0.1 ? 1.0 : 0.0, r = sin(m / 77) * sin(m / 311)
             var s = Sample()
             s.cpu = 0.08 + 0.72 * job + 0.08 * r; s.memTotal = 100; s.memAvail = 72 - 34 * job - 4 * r; s.temp = 48 + 27 * job + 4 * r
-            s.gpus = [GPU(util: max(0, 0.02 + 0.9 * job + 0.06 * r), memUsed: 0, memTotal: 0, temp: 41 + 30 * job + 3 * r)]
+            s.gpus = [GPU(util: max(0, 0.02 + 0.9 * job + 0.06 * r), memUsed: 8 + 74 * job + 5 * r, memTotal: 100, temp: 41 + 30 * job + 3 * r)]
             s.driveIO = [DiskIO(name: "nvme0n1", read: 3e8 * max(0, 0.1 + 0.6 * job * abs(r)), write: 9e7 * max(0.02, abs(r)), busy: 0.05 + 0.4 * job * abs(r))]
             s.rx = 4e6 * (0.2 + abs(r)); s.tx = 9e5 * (0.3 + abs(sin(m / 190)))
             h.add("Desktop", s, at: m)

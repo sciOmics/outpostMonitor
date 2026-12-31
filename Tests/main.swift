@@ -156,6 +156,22 @@ do {
     try Data("old key".utf8).write(to: known)
     try ServerKeys.save(ServerKey(line: "new key", fingerprint: "", file: known.path))
     check("a server key gets its own line", try String(contentsOf: known, encoding: .utf8) == "old key\nnew key\n"); try FileManager.default.removeItem(at: known)
+    let levels = Metric.allCases.map { $0.levels { $0 == .gpuTemp ? 0 : 60 } }
+    check("where graphs change color", levels[0]?.high == 75 && levels[0]?.critical == 90 && levels[3]?.high == 48 && levels[3]?.critical == 60 && near(levels[4]?.high, 69.6) && levels[4]?.critical == 87 && levels[6] == nil)
+    // Periods. The clock says 1,000,000.
+    let now = 1_000_000.0; var p = Period()
+    check("the last 24 hours", p.range(now) == now - 86400...now && p.isLatest(now) && p.range(now + 60).upperBound == now + 60)
+    p.earlier(now); p.earlier(now); check("two days back", p.range(now) == now - 3 * 86400...now - 2 * 86400 && !p.isLatest(now) && p.range(now + 60).upperBound == now - 2 * 86400)
+    p.later(now); p.later(now); check("and forward to now", p == Period(), p)
+    p.earlier(now); p.choose(.hour, now); check("another length starts at now", p.range(now) == now - 3600...now && p.end == nil)
+    p.earlier(now); p.choose(.custom, now); check("custom starts with what is shown", p.range(now).upperBound == 996360 && p.seconds == 3600, p)
+    p.start(at: 900_000, now); check("another start keeps the end", p.range(now) == 900_000...996_360)
+    p.end(at: 950_000, now); check("another end keeps the start", p.range(now) == 900_000...950_000)
+    p.start(at: 960_000, now); check("a start past the end moves the end", p.range(now) == 960_000...now)
+    p.end(at: 950_000, now); check("an end before the start moves the start", p.range(now) == 910_000...950_000)
+    p.later(now); check("a custom time moves by its length", p.range(now) == 950_000...990_000); p.later(now); check("but not past now", p.range(now) == 960_000...now && p.isLatest(now))
+    p.start(at: now + 500, now); check("nothing is in the future", p.range(now).upperBound == now && p.seconds == 60)
+    check("points for each length", Period.Choice.allCases.map { var p = Period(); p.choose($0, now); return p.bucket } == [60, 120, 300, 3600, 14400, 300])
     check("round chart tops", HistoryStore.roundTop(180 * mb) == 200 * mb && HistoryStore.roundTop(1010) == 1024 && HistoryStore.roundTop(0) == 1)
 } catch { check("adding machines", false, error) }
 
@@ -179,6 +195,15 @@ do {
     h.prune(days: 30, now: day + 86400 * 30.5)
     check("old days and events are deleted, other files are not", h.events().map(\.machine) == ["pc"] && h.readings("a/b", from: 0 + day - 86400, to: day + 86400).count == 2 && FileManager.default.fileExists(atPath: keep.path))
     check("export has every column", h.export("a/b", from: day, to: day + 86400).split(separator: "\n").allSatisfy { $0.filter { $0 == "," }.count == Metric.allCases.count })
+    // A day that a version without GPU memory started.
+    let older = h.folder("older").appendingPathComponent("2026-12-30.csv")
+    try FileManager.default.createDirectory(at: h.folder("older"), withIntermediateDirectories: true)
+    try Data("time,cpu,memory,gpu,cpu_temp,gpu_temp,disk_busy,disk_read,disk_write,net_in,net_out\n2026-12-30T00:01:00Z,12.5,,3.0,,,,,,,7.0\n".utf8).write(to: older)
+    for m in 5...7 { var s = Sample(); s.cpu = 0.5; s.tx = 9; s.gpus = [GPU(util: 0.1, memUsed: 6, memTotal: 24, temp: 50)]; h.add("older", s, at: day + Double(m) * 60) }
+    let vram = Metric.allCases.firstIndex(of: .vram)!, tx = Metric.allCases.firstIndex(of: .netOut)!, mixed = h.readings("older", from: day, to: day + 3600)
+    check("a day from an older version gets the new column", mixed.map { $0.values[vram] } == [nil, 25, 25] && mixed.map { $0.values[tx] } == [7, 9, 9] && mixed[0].values[0] == 12.5, mixed)
+    check("new columns come last", HistoryStore.header.hasPrefix("time,cpu,memory,gpu,cpu_temp,gpu_temp,disk_busy,disk_read,disk_write,net_in,net_out,") && Set(Metric.shown) == Set(Metric.allCases) && Metric.shown.count == Metric.allCases.count)
+    check("first day with readings", h.oldest("older") == day && h.oldest("a/b") == day && h.oldest("nobody") == nil)
     // Renaming to a name that has history of its own: a shared day is merged, the rest is moved.
     for (m, t, v) in [("old", day + 60, 0.1), ("new", day + 180, 0.2), ("old", day + 300, 0.3), ("old", day + 86460, 0.4)] { var s = Sample(); s.cpu = v; h.add(m, s, at: t); h.add(m, s, at: t + 60) }
     h.log("old", "Offline", at: day + 86400 * 1.2)

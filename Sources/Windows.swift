@@ -59,6 +59,7 @@ import SwiftUI
     func windowWillClose(_ n: Notification) {
         guard let w = n.object as? NSWindow, let id = open.first(where: { $0.value === w })?.key else { return }
         open[id] = nil
+        if id.hasPrefix("machine ") { MachineModel.open.object(forKey: id.dropFirst(8) as NSString)?.stop() }
         DispatchQueue.main.async { w.contentViewController = nil }
     }
 
@@ -75,5 +76,9 @@ import SwiftUI
         // The list has the new name once this update is done.
         DispatchQueue.main.async { self.machine(new) }
     }
-    func machine(_ name: String) { show("machine \(name)", title: name, size: NSSize(width: 640, height: 560)) { MachineView(store: .shared, name: name) } }
+    /// - Parameter tab: what it shows, also when it is open already. Without one, it stays on its tab.
+    func machine(_ name: String, tab: MachineModel.Tab? = nil) {
+        show("machine \(name)", title: name, size: NSSize(width: 640, height: 560)) { MachineView(store: .shared, name: name, tab: tab) }
+        if let tab { MachineModel.open.object(forKey: name as NSString)?.tab = tab }
+    }
 }

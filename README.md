@@ -89,12 +89,16 @@ The key must not need a passphrase prompt, and the host must already be in `know
 ## A closer look
 
 Click a machine, or its **…**, to open its window. It lists the programs that use the most CPU, memory
-or GPU memory, its Docker or Podman containers with the CPU and memory each uses, its health, its
-history, and what happened.
+or GPU memory, its Docker or Podman containers with the CPU and memory each uses, its health, and what
+happened.
 
-| Programs | History |
+| Programs | Usage over time |
 | --- | --- |
-| <img src="docs/machine-programs.png" width="400" alt="A machine's window, with programs sorted by CPU"> | <img src="docs/machine-history.png" width="400" alt="A machine's window, with graphs of the last 24 hours"> |
+| <img src="docs/machine-programs.png" width="400" alt="A machine's window, with programs sorted by CPU"> | <img src="docs/machine-history.png" width="400" alt="A machine's window, with graphs of the last 24 hours, orange and red where usage was high"> |
+
+**Usage over time:** the graph button shows how busy a machine was, for the last hour, 6 hours, 24 hours, 7 days or
+30 days. The arrows go back and forward, and **Custom** shows any time you choose, such as last night. The lines
+turn orange from 75% and red from 90%; temperatures turn orange at 80% of the machine's alert limit and red at the limit.
 
 The terminal button opens a terminal connected to that machine, with the same SSH details. Outpost itself
 still only reads: what you type there goes straight to the machine. On a Mac it uses the app that opens
