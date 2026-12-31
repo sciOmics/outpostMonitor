@@ -13,7 +13,12 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
+from .problems import LIMITS
+
 DAY = 86400
+# The periods to choose from: title and seconds.
+CHOICES = {"hour": ("1 h", 3600), "six_hours": ("6 h", 6 * 3600), "day": ("24 h", DAY), "week": ("7 days", 7 * DAY), "month": ("30 days", 30 * DAY),
+           "custom": ("Custom", None)}
 
 
 @dataclass(frozen=True)
@@ -23,6 +28,14 @@ class Metric:
     title: str
     unit: str
     value: object
+
+    def levels(self, limits):
+        """Where the graph turns orange and red, or None for speeds. Temperatures go by the machine's own limits."""
+        for limit in LIMITS:
+            if limit.key == {"cpu_temp": "cpuTemp", "gpu_temp": "gpuTemp"}.get(self.key):
+                top = limits(limit) or limit.usual
+                return top * 0.8, top
+        return (75, 90) if self.unit == "%" else None
 
 
 def _percent(v):
@@ -44,9 +57,65 @@ METRICS = [
     Metric("disk_read", "Disk read", "B/s", lambda s: _io(s, "read")),
     Metric("disk_write", "Disk write", "B/s", lambda s: _io(s, "write")),
     Metric("net_in", "Network in", "B/s", lambda s: s.rx),
-    Metric("net_out", "Network out", "B/s", lambda s: s.tx)]
+    Metric("net_out", "Network out", "B/s", lambda s: s.tx),
+    Metric("gpu_memory", "GPU memory", "%", lambda s: _percent(max((g.mem_used / g.mem_total for g in s.gpus if g.mem_total > 0), default=None)))]
+# The order of the graphs. In the files, new columns come last, so lines still fit a file that another version started.
+SHOWN = METRICS[:3] + METRICS[-1:] + METRICS[3:-1]
 DAY_FILE = re.compile(r"\d{4}-\d\d-\d\d\.csv")
 HEADER = "time," + ",".join(m.key for m in METRICS) + "\n"
+
+
+class Period:
+    """The time that the graphs show."""
+
+    def __init__(self):
+        self.choice, self.seconds = "day", DAY
+        self.end = None  # up to now, and moving along with it
+
+    def range(self, now):
+        end = now if self.end is None else self.end
+        return end - self.seconds, end
+
+    def choose(self, choice, now):
+        """A length starts at the latest readings. Custom starts with what is shown."""
+        if CHOICES[choice][1]:
+            self.seconds, self.end = CHOICES[choice][1], None
+        elif self.choice != "custom":
+            self.end = self.range(now)[1] // 60 * 60
+        self.choice = choice
+
+    def earlier(self, now):
+        self.end = self.range(now)[1] - self.seconds
+
+    def later(self, now):
+        if self.end is not None:
+            self.end += self.seconds
+            if self.end >= now:
+                self.latest(now)
+
+    def latest(self, now):
+        self.end = now if self.choice == "custom" else None
+
+    def is_latest(self, now):
+        return self.end is None or self.end > now - 60
+
+    # Moving one end past the other keeps the length, as calendars do.
+
+    def set_start(self, t, now):
+        end, start = self.range(now)[1], min(t, now - 60)
+        self.end = end if start <= end - 60 else min(now, start + self.seconds)
+        self.seconds = self.end - start
+
+    def set_end(self, t, now):
+        start, end = self.range(now)[0], min(t, now)
+        if end >= start + 60:
+            self.seconds = end - start
+        self.end = end
+
+    @property
+    def bucket(self):
+        """Seconds for each point, for at most 300 points."""
+        return next((b for b in (60, 120, 300, 600, 900, 1800, 3600, 7200, 14400, 28800) if self.seconds / b <= 300), DAY)
 
 
 @dataclass
@@ -135,6 +204,7 @@ def _move_folder(old, new):
 class HistoryStore:
     def __init__(self, root):
         self.root, self.minutes = root, {}  # machine -> minute, sums, counts
+        self.checked = set()  # files whose columns are this version's
         # All files are read and written by one thread, in order.
         self.work = ThreadPoolExecutor(1, "history")
 
@@ -169,11 +239,24 @@ class HistoryStore:
         def write():
             try:
                 os.makedirs(os.path.dirname(path), exist_ok=True)
+                if header == HEADER and path not in self.checked:
+                    self._update_columns(path)
+                    self.checked.add(path)
                 with open(path, "a", encoding="utf-8") as f:
                     f.write(line if f.tell() else header + line)
             except OSError:
                 pass  # a full disk must not stop the app
         self.work.submit(write)
+
+    def _update_columns(self, path):
+        """Another version may have started this day, with other columns."""
+        try:
+            with open(path, encoding="utf-8", errors="replace") as f:
+                old = f.read()
+        except FileNotFoundError:
+            return
+        if old and not old.startswith(HEADER):
+            _replace(path, merged(old))
 
     def rename(self, old, new):
         """Moves a machine's readings and events to another name. If there are readings under that name already, both are kept."""
@@ -253,6 +336,17 @@ class HistoryStore:
                     out.append(Reading(float(t), values))
         return out
 
+    def oldest(self, machine):
+        """The start of the first day with readings, or None."""
+        return self.work.submit(self._oldest, machine).result()
+
+    def _oldest(self, machine):
+        try:
+            days = [f for f in os.listdir(self.folder(machine)) if DAY_FILE.fullmatch(f)]
+        except OSError:
+            return None
+        return parse_time(min(days)[:10] + "T00:00:00Z") if days else None
+
     def events(self, machine=None, start=0):
         return self.work.submit(self._events, machine, start).result()
 
@@ -306,12 +400,12 @@ def round_top(v):
 
 
 def ticks(start, end):
-    """Local times to mark below a chart, with their texts: every 6 hours, 2 days or 7 days."""
-    span = end - start
-    step = timedelta(hours=6) if span <= DAY else timedelta(days=2) if span <= 7 * DAY else timedelta(days=7)
+    """Local times to mark below a chart, with their texts: at most 5."""
+    minutes = next((m for m in (1, 2, 5, 10, 15, 30, 60, 120, 180, 360, 720, 1440, 2880, 10080, 20160, 43200) if (end - start) / 60 / m <= 4.5), 129600)
+    step = timedelta(minutes=minutes)
     t, out = datetime.fromtimestamp(start).replace(hour=0, minute=0, second=0, microsecond=0), []
     while (at := t.timestamp()) <= end:
         if at >= start:
-            out.append((at, f"{t:%H:%M}" if span <= DAY else f"{t:%b} {t.day}"))
+            out.append((at, f"{t:%H:%M}" if end - start <= DAY else f"{t:%b} {t.day}"))
         t += step
     return out

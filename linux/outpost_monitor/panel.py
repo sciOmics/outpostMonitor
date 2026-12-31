@@ -63,6 +63,23 @@ def icon_button(icon, text, clicked, *classes, size=12):
     return b
 
 
+def graph_button(text, clicked):
+    """A button with a small line chart, which the system has no icon for."""
+    b, area = icon_button("", text, clicked, "small", "dim-label"), Gtk.DrawingArea(content_width=14, content_height=14)
+
+    def draw(area, c, w, h):
+        ink = area.get_color()
+        c.set_source_rgba(ink.red, ink.green, ink.blue, ink.alpha)
+        c.set_line_width(1.4)
+        for line in ((1.7, 1), (1.7, 12.3), (13.5, 12.3)), ((4.2, 9), (7, 5.5), (9.3, 7.5), (13, 3)):
+            for x, y in line:
+                c.line_to(x, y)
+            c.stroke()
+    area.set_draw_func(draw)
+    b.set_child(area)
+    return b
+
+
 def switch(names, current, chosen):
     """Buttons of which one is on. `chosen(key)` is called when that changes."""
     out, first = Gtk.Box(css_classes=["linked"], valign=Gtk.Align.CENTER), None
@@ -314,6 +331,7 @@ class Card(Gtk.Box):
         title.connect("clicked", self._clicked)
         self.arrow = icon_button("pan-down-symbolic", f"Show only the name of {name}. Hold Alt for all machines.", self._collapse, "small", "dim-label")
         top = box(self.arrow, title, spacing=2)
+        top.append(graph_button(f"Usage over time of {name}", lambda _: app.show_machine(name, "history")))
         if host.config.ssh:
             self.terminal = icon_button("utilities-terminal-symbolic", f"Open a terminal on {name}", lambda _: app.open_terminal(host.config), "small", "dim-label", size=14)
             top.append(self.terminal)

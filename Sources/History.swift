@@ -3,17 +3,24 @@ import Foundation
 
 /// A reading that is saved every minute, and its column in the files.
 enum Metric: String, CaseIterable, Identifiable {
-    case cpu, memory, gpu, cpuTemp = "cpu_temp", gpuTemp = "gpu_temp", diskBusy = "disk_busy", diskRead = "disk_read", diskWrite = "disk_write", netIn = "net_in", netOut = "net_out"
+    case cpu, memory, gpu, cpuTemp = "cpu_temp", gpuTemp = "gpu_temp", diskBusy = "disk_busy", diskRead = "disk_read", diskWrite = "disk_write", netIn = "net_in", netOut = "net_out", vram = "gpu_memory"
+    /// The order of the graphs. In the files, new columns come last, so lines still fit a file that another version started.
+    static let shown: [Metric] = [.cpu, .memory, .gpu, .vram, .cpuTemp, .gpuTemp, .diskBusy, .diskRead, .diskWrite, .netIn, .netOut]
     var id: String { rawValue }
     var title: String {
         switch self {
         case .cpu: "CPU"; case .memory: "Memory"; case .gpu: "GPU"; case .cpuTemp: "CPU temperature"; case .gpuTemp: "GPU temperature"
-        case .diskBusy: "Busiest disk"; case .diskRead: "Disk read"; case .diskWrite: "Disk write"; case .netIn: "Network in"; case .netOut: "Network out"
+        case .diskBusy: "Busiest disk"; case .diskRead: "Disk read"; case .diskWrite: "Disk write"; case .netIn: "Network in"; case .netOut: "Network out"; case .vram: "GPU memory"
         }
     }
     enum Unit { case percent, celsius, bytesPerSecond }
     var unit: Unit {
-        switch self { case .cpu, .memory, .gpu, .diskBusy: .percent; case .cpuTemp, .gpuTemp: .celsius; default: .bytesPerSecond }
+        switch self { case .cpu, .memory, .gpu, .vram, .diskBusy: .percent; case .cpuTemp, .gpuTemp: .celsius; default: .bytesPerSecond }
+    }
+    /// Where the graph turns orange and red, or nil for speeds. Temperatures go by the machine's own limits.
+    func levels(_ limits: (Limit) -> Int) -> (high: Double, critical: Double)? {
+        func by(_ l: Limit) -> (Double, Double) { let at = limits(l), top = Double(at > 0 ? at : l.usual); return (top * 0.8, top) }
+        switch self { case .cpuTemp: return by(.cpuTemp); case .gpuTemp: return by(.gpuTemp); default: return unit == .percent ? (75, 90) : nil }
     }
     /// Percent is 0-100.
     func value(_ s: Sample) -> Double? {
@@ -30,8 +37,46 @@ enum Metric: String, CaseIterable, Identifiable {
         case .diskWrite: return sum(io.map(\.write))
         case .netIn: return s.rx
         case .netOut: return s.tx
+        case .vram: return s.gpus.filter { $0.memTotal > 0 }.map { $0.memUsed / $0.memTotal * 100 }.max()
         }
     }
+}
+
+/// The time that the graphs show.
+struct Period: Equatable {
+    enum Choice: String, CaseIterable, Identifiable {
+        case hour = "1 h", sixHours = "6 h", day = "24 h", week = "7 days", month = "30 days", custom = "Custom"
+        var id: String { rawValue }
+        var seconds: Double? { switch self { case .hour: 3600; case .sixHours: 6 * 3600; case .day: 86400; case .week: 7 * 86400; case .month: 30 * 86400; case .custom: nil } }
+    }
+    private(set) var choice = Choice.day
+    private(set) var seconds = 86400.0
+    /// Nil: up to now, and moving along with it.
+    private(set) var end: Double?
+
+    func range(_ now: Double) -> ClosedRange<Double> { let to = end ?? now; return to - seconds...to }
+    /// A length starts at the latest readings. Custom starts with what is shown.
+    mutating func choose(_ c: Choice, _ now: Double) {
+        if let s = c.seconds { seconds = s; end = nil } else if choice != .custom { end = ((end ?? now) / 60).rounded(.down) * 60 }
+        choice = c
+    }
+    mutating func earlier(_ now: Double) { end = (end ?? now) - seconds }
+    mutating func later(_ now: Double) { if let e = end { end = e + seconds < now ? e + seconds : choice == .custom ? now : nil } }
+    mutating func latest(_ now: Double) { end = choice == .custom ? now : nil }
+    func isLatest(_ now: Double) -> Bool { end.map { $0 > now - 60 } ?? true }
+    /// Moving one end past the other keeps the length, as calendars do.
+    mutating func start(at t: Double, _ now: Double) {
+        let to = range(now).upperBound, from = min(t, now - 60)
+        end = from <= to - 60 ? to : min(now, from + seconds)
+        seconds = end! - from
+    }
+    mutating func end(at t: Double, _ now: Double) {
+        let from = range(now).lowerBound, to = min(t, now)
+        if to >= from + 60 { seconds = to - from }
+        end = to
+    }
+    /// Seconds for each point, for at most 300 points.
+    var bucket: Double { [60, 120, 300, 600, 900, 1800, 3600, 7200, 14400, 28800].first { seconds / $0 <= 300 } ?? 86400 }
 }
 
 struct Reading { var time: Double; var values: [Double?] }
@@ -45,6 +90,7 @@ final class HistoryStore {
     private let queue = DispatchQueue(label: "history", qos: .utility)
     private struct Minute { var index: Int; var sums: [Double]; var counts: [Int] }
     private var minutes: [String: Minute] = [:]
+    private var checked = Set<String>()  // files whose columns are this version's
     static let header = "time," + Metric.allCases.map(\.rawValue).joined(separator: ",") + "\n"
 
     init(root: URL) { self.root = root }
@@ -78,6 +124,11 @@ final class HistoryStore {
             let fm = FileManager.default
             try? fm.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
             if !fm.fileExists(atPath: file.path) { try? Data(header.utf8).write(to: file) }
+            else if header == Self.header, !self.checked.contains(file.path), let old = try? String(contentsOf: file, encoding: .utf8), !old.hasPrefix(header) {
+                // Another version started this day, with other columns.
+                try? Data(Self.merged(old, "").utf8).write(to: file, options: .atomic)
+            }
+            self.checked.insert(file.path)
             guard let h = try? FileHandle(forWritingTo: file) else { return }
             defer { try? h.close() }
             _ = try? h.seekToEnd()
@@ -169,6 +220,14 @@ final class HistoryStore {
                 day += 86400
             }
             return out
+        }
+    }
+
+    /// The start of the first day with readings.
+    func oldest(_ machine: String) -> Double? {
+        queue.sync {
+            ((try? FileManager.default.contentsOfDirectory(at: folder(machine), includingPropertiesForKeys: nil)) ?? []).filter(Self.isDay)
+                .map { $0.lastPathComponent.prefix(10) }.min().flatMap { Self.time($0 + "T00:00:00Z") }
         }
     }
 

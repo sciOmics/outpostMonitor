@@ -6,6 +6,7 @@ import sys
 import tempfile
 import threading
 import time
+from datetime import datetime
 
 import gi
 
@@ -181,9 +182,12 @@ class App(Adw.Application):
         self.options = Options(self, self.panel)
         self.options.present()
 
-    def show_machine(self, name):
+    def show_machine(self, name, tab=None):
+        """`tab`: what it shows, also when it is open already. Without one, it stays on its tab."""
         if name not in self.machines:
-            self.machines[name] = MachineWindow(self, name)
+            self.machines[name] = MachineWindow(self, name, tab)
+        elif tab:
+            self.machines[name].show_tab(tab)
         self.machines[name].present()
 
     def renamed(self, old, new):
@@ -293,7 +297,23 @@ class App(Adw.Application):
                 s.cpu, s.mem_fraction, s.rx, [(v.name, v.read, v.write, v.busy) for v in s.volume_io], s.warnings], flush=True)
         settings["menuBarStyle"], settings["menuBarColor"] = "bars", "graph"
         self.show_options()
-        self.loop.later(1.5, lambda: (save("options.png", self.options), self.quit()))
+        name = self.store.hosts[0].config.name if self.store.hosts else None
+        if name:
+            self.show_machine(name)
+            self.show_machine(name, "history")
+
+        def night():
+            """From 10 PM to 8 AM."""
+            save("options.png", self.options)
+            if name:
+                w, now = self.machines[name], time.time()
+                save("history.png", w)
+                eight = datetime.now().replace(hour=8, minute=0, second=0, microsecond=0).timestamp()
+                w.period.choose("custom", now)
+                w.period.set_end(eight if eight < now else eight - 86400, now)
+                w._move(w.period.set_start, w.period.end - 10 * 3600)
+            self.loop.later(2, lambda: (name and save("history-night.png", self.machines[name]), self.quit()))
+        self.loop.later(3, night)
         return False
 
 

@@ -136,7 +136,8 @@ struct HostCard: View {
                     }
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain).help(isOpen ? "Hide details" : "Details: programs, containers, health and history")
+                .buttonStyle(.plain).help(isOpen ? "Hide details" : "Details: programs, containers and health")
+                if !isCollapsed { HistoryButton(name: host.config.name).buttonStyle(.plain).foregroundStyle(.secondary) }
                 if host.config.ssh != nil, !isCollapsed { TerminalButton(config: host.config).buttonStyle(.plain).foregroundStyle(.secondary) }
             }
             if !isCollapsed {
@@ -327,6 +328,14 @@ struct Cards: View {
     }
 }
 
+struct HistoryButton: View {
+    let name: String
+    var body: some View {
+        Button { Windows.shared.machine(name, tab: .history) } label: { Image(systemName: "chart.xyaxis.line").font(.system(size: 11)) }
+            .help("Usage over time").accessibilityLabel("Usage over time of \(name)")
+    }
+}
+
 struct TerminalButton: View {
     let config: HostConfig
     var body: some View {
@@ -475,11 +484,17 @@ final class Delegate: NSObject, NSApplicationDelegate {
     }
     for h in s.hosts {
         for t in MachineModel.Tab.allCases {
-            let m = MachineModel(h.config.name)
-            m.tab = t
+            let m = MachineModel(h.config.name, t)
             let limit = Date() + 20
             while !m.loaded, Date() < limit { RunLoop.main.run(until: Date() + 0.05) }
             save(MachineDetail(host: h, store: s, model: m).frame(width: 640, height: 560).background(Color(nsColor: .windowBackgroundColor)), "machine-\(h.config.name)-\(t.rawValue).png")
+            guard t == .history else { continue }
+            // Last night, from 10 PM to 8 AM.
+            let now = Date().timeIntervalSince1970, eight = Calendar.current.startOfDay(for: Date()).timeIntervalSince1970 + 8 * 3600
+            m.period.choose(.custom, now); m.loaded = false
+            m.period.end(at: eight < now ? eight : eight - 86400, now); m.period.start(at: m.period.end! - 10 * 3600, now)
+            while !m.loaded, Date() < limit { RunLoop.main.run(until: Date() + 0.05) }
+            save(MachineDetail(host: h, store: s, model: m).frame(width: 640, height: 560).background(Color(nsColor: .windowBackgroundColor)), "machine-\(h.config.name)-Night.png")
         }
     }
     for h in s.hosts {
