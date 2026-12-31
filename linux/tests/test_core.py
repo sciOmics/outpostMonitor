@@ -989,6 +989,40 @@ class View(unittest.TestCase):
         self.settings.toggle("menuBarHidden", "Desk", True)
         self.assertEqual(cells(), [])
 
+    def test_top_bar_maximum(self):
+        self.assertEqual([view.shown_range(*x) for x in ((5, 0, 0), (5, 5, 2), (5, 2, 0), (5, 2, 2), (5, 2, 9), (5, 2, -1), (0, 3, 1))],
+                         [range(5), range(5), range(2), range(2, 4), range(3, 5), range(2), range(0)])
+        hosts = []
+        for name in "ABCD":
+            h = monitor.HostMonitor(model.HostConfig(name), FakeLoop(), b"", lambda a: None)
+            h._accept(model.Sample(cpu=0.5, mem_total=100, mem_avail=50, temp=40))
+            hosts.append(h)
+
+        def names(first=0):
+            return [c[0] for c in view.cells(hosts, self.settings, first)]
+
+        def rest():
+            return view.cells(hosts, self.settings)[-1][3]
+        self.assertEqual(names(3), list("ABCD"))
+        self.settings["menuBarMost"] = 2
+        self.assertEqual((names(), names(1), names(9)), (["A", "B", "+2"], ["B", "C", "+2"], ["C", "D", "+2"]))
+        self.assertIsNone(rest())
+        hosts[3].sample.upkeep = model.Upkeep(security=3)
+        self.assertEqual(rest(), "warning", "something to do")
+        self.settings["panelHidden"] = {"D": ["upkeep"]}
+        self.assertIsNone(rest(), "not wanted for this machine")
+        self.settings["menuBarNameHeat"], hosts[2].sample.temp = "always", 80
+        self.assertEqual(rest(), "warning", "the color its name would have")
+        hosts[2]._fail(monitor.OFFLINE, "")
+        self.assertEqual(rest(), "error")
+        self.assertEqual(view.cells(hosts, self.settings, 2)[-1], ("+2", True, [], None), "it can be seen now")
+        self.settings["offlineAlertsMuted"] = ["C"]
+        self.assertIsNone(rest(), "it is allowed to be offline")
+        hosts[0]._fail(monitor.OFFLINE, "")
+        self.assertIsNone(rest(), "A can be seen")
+        self.settings.toggle("menuBarHidden", "D", True)
+        self.assertEqual(names(), ["A", "B", "+1"], "machines that are switched off do not count")
+
     def test_gpu_memory_and_temperature(self):
         def bars():
             return [b[:2] + b[3:] for b in view.cells([self.host], self.settings)[0][2]]

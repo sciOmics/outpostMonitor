@@ -41,6 +41,9 @@ class Options(Adw.Window):
         naming.connect("notify::selected", lambda *_: metric.set_visible(self.settings["menuBarNameHeat"] != "off"))
         metric.set_visible(self.settings["menuBarNameHeat"] != "off")
         look.add(metric)
+        most = self._choice("Show at most", "menuBarMost", {0: "All machines", 1: "1 machine", **{n: f"{n} machines" for n in range(2, 11)}})
+        most.set_subtitle("Scroll over them in the top bar to see the others")
+        look.add(most)
         coloring = self._choice("Color", "menuBarColor", COLORS)
         coloring.connect("notify::selected", lambda *_: self.show_colors())
         look.add(coloring)
@@ -65,7 +68,7 @@ class Options(Adw.Window):
         self.show_table("bar")
         page.add(self.machines)
 
-        history = Adw.PreferencesGroup(title="History", description="One line a minute for each machine, as CSV files on this computer. Older ones are deleted once a day. Click a machine in the panel to see its history.")
+        history = Adw.PreferencesGroup(title="History", description="One line a minute for each machine, as CSV files on this computer. Older ones are deleted once a day. The graph button in the panel shows them.")
         keep = self._choice("Keep readings and events for", "historyDays", {0: "Off", 7: "7 days", 30: "30 days", 90: "90 days"})
         files = Gtk.Button(label="Show files", valign=Gtk.Align.CENTER)
         files.connect("clicked", lambda _: app.show_history_files())

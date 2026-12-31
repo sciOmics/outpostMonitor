@@ -27,7 +27,7 @@ from .releases import PAGE, ReleaseChecker  # noqa: E402
 from .snmp import Credentials  # noqa: E402
 from .store import Store  # noqa: E402
 from .tray import Tray  # noqa: E402
-from .view import cells  # noqa: E402
+from .view import cells, in_top_bar, shown_range  # noqa: E402
 
 HELP = """Usage: outpost-monitor [--background] [--test-alert] [--demo]
        outpost-monitor --snapshot <folder> [seconds] [--demo]
@@ -45,6 +45,7 @@ class App(Adw.Application):
         self.snapshot, self.demo = snapshot, demo
         self.loop, self.save_login, self.at_login = Loop(), save_login, OpenAtLogin(program)
         self.panel = self.tray = self.store = self.alert_window = self.options = self.adding = None
+        self.first_shown = 0  # how far the top bar is scrolled
         self.machines, self.expanded = {}, set()  # open windows by machine name, and expanded cards
         self.want_panel = False
         self.cancel_redraw, self.redrawn_at, self.redrawn_for = None, 0.0, {}
@@ -88,7 +89,7 @@ class App(Adw.Application):
         if self.snapshot:
             return
         self.tray = Tray(bus, "outpost-monitor", "Outpost Monitor", self.show_panel,
-                         [("Open", self.show_panel), None, ("Reload", lambda _: self.reload()), ("Quit", lambda _: self.leave())], self.tray_found)
+                         [("Open", self.show_panel), None, ("Reload", lambda _: self.reload()), ("Quit", lambda _: self.leave())], self.tray_found, self.scroll)
         self.changed(None)
         if not self.demo:
             GLib.timeout_add_seconds(alerts.INTERVAL, lambda: self.alerts.tick() or True)
@@ -171,7 +172,18 @@ class App(Adw.Application):
     def redraw_icon(self):
         self.cancel_redraw, self.redrawn_at = None, time.monotonic()
         self.redrawn_for = {h: h.status for h in self.store.hosts}
-        self.tray.set_icon(icon.svg(cells(self.store.hosts, self.store.settings), self.store.settings))
+        self.tray.set_icon(icon.svg(cells(self.store.hosts, self.store.settings, self.first_shown), self.store.settings))
+
+    def scroll(self, step):
+        """Shows other machines in the top bar, when not all of them fit."""
+        def start(first):
+            return shown_range(len(in_top_bar(self.store.hosts, self.store.settings)), self.store.settings["menuBarMost"], first).start
+        first = start(start(self.first_shown) + step)
+        if first != self.first_shown:
+            self.first_shown = first
+            if self.cancel_redraw:
+                self.cancel_redraw()
+            self.redraw_icon()
 
     def show_alert_window(self, title, body):
         self.alert_window = self.alert_window or AlertWindow()
@@ -291,6 +303,9 @@ class App(Adw.Application):
             settings["menuBarStyle"], settings["menuBarColor"] = style, color
             with open(os.path.join(folder, f"icon-{style}.svg"), "wb") as f:
                 f.write(icon.svg(cells(self.store.hosts, settings), settings))
+        settings["menuBarMost"] = 2
+        with open(os.path.join(folder, "icon-most.svg"), "wb") as f:
+            f.write(icon.svg(cells(self.store.hosts, settings, 1), settings))
         for h in self.store.hosts:
             s = h.sample
             print(h.config.name, h.status, h.message, "readings", len(h.cpu_history), s and [

@@ -267,12 +267,34 @@ def _clamp(v):
     return min(1.0, max(0.0, v))
 
 
-def cells(hosts, settings):
-    """The top bar: each shown machine as (name, live, [(graph, value, past values, text, level)], style of the name)."""
+def shown_range(count, most, first):
+    """Which machines fit when the top bar shows at most `most` of them, 0 for all. Scrolling changes `first`."""
+    if most <= 0 or count <= most:
+        return range(count)
+    start = min(max(0, first), count - most)
+    return range(start, start + most)
+
+
+def in_top_bar(hosts, settings):
+    return [h for h in hosts if h.config.name not in settings["menuBarHidden"]]
+
+
+def _hidden_style(host, settings):
+    """For a machine that does not fit: "error" for something wrong, "warning" for something to do, like the marks in the panel."""
+    if host.status in (OFFLINE, DENIED):
+        return None if host.status == OFFLINE and host.config.name in settings["offlineAlertsMuted"] else "error"
+    said = messages(host, settings) if host.status == LIVE else []
+    return "error" if any(m.urgent for m in said) else "warning" if said else None
+
+
+def cells(hosts, settings, first=0):
+    """The top bar: each shown machine as (name, live, [(graph, value, past values, text, level)], style of the name).
+    When not all fit, the last one is the number of the others, in the color of the worst of them."""
+    hosts = in_top_bar(hosts, settings)
+    fit = shown_range(len(hosts), settings["menuBarMost"], first)
+    rest = [h for i, h in enumerate(hosts) if i not in fit]
     out = []
-    for h in hosts:
-        if h.config.name in settings["menuBarHidden"]:
-            continue
+    for h in hosts[fit.start:fit.stop]:
         live, bars, limits = h.status == LIVE, [], _limits(h, settings)
         for g in GRAPHS:
             if not settings.shows_graph(g, h.config.name):
@@ -294,6 +316,9 @@ def cells(hosts, settings):
                 text, grade = f"{int(degrees)}°", {"success": "normal", "warning": "high", "error": "critical"}[style]
             bars.append((g, _clamp(v), past, text, grade))
         out.append((settings.label(h.config.name), live, bars, name_heat(h, settings)))
+    if rest:
+        styles = [x for h in rest for x in (name_heat(h, settings), _hidden_style(h, settings))]
+        out.append((f"+{len(rest)}", True, [], next((x for x in ("error", "warning") if x in styles), None)))
     return out
 
 
