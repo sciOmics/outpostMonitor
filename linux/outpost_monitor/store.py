@@ -20,7 +20,7 @@ FOLDER = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~
 # updateEvery: seconds between readings; the last four are for ReleaseChecker.
 DEFAULTS = {"menuBarColor": "mono", "menuBarColors": {}, "menuBarStyle": "bars", "menuBarGraphs": ["cpu", "memory", "disk"],
             "menuBarHidden": [], "menuBarMachineGraphs": {}, "panelHidden": {},
-            "menuBarNamePlace": "beside", "menuBarNameHeat": "off", "menuBarLabels": {}, "panelClick": "window", "panelColumns": 0,
+            "menuBarNamePlace": "beside", "menuBarNameHeat": "off", "menuBarNameMetric": "temperature", "menuBarLabels": {}, "panelClick": "window", "panelColumns": 0,
             "panelCollapsed": [], "dismissedMessages": {},
             "offlineAlerts": True, "offlineAlertsMuted": [], "healthAlertsMuted": [], "alertLimits": {}, "historyDays": 30, "updateEvery": 2,
             "checkForUpdates": False, "updateCheckedAt": 0, "updateFound": "", "updateSkipped": ""}

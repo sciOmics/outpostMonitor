@@ -839,7 +839,16 @@ class View(unittest.TestCase):
             return view.cells([self.host], self.settings)[0][3]
         self.assertEqual([style("off", 99), style("always", 50), style("warm", 50), style("warm", 50, 75), style("always", 95, 75), style("always", None)],
                          [None, "success", None, "warning", "error", None])
-        style("always", 99)
+        def by(metric, choice="always"):
+            self.settings["menuBarNameMetric"] = metric
+            return style(choice, 99)
+        self.host.sample.cpu = 0.8
+        self.assertEqual([by("cpu"), by("cpu", "warm"), by("memory"), by("memory", "warm"), by("disk"), by("temperature"), by("nonsense")],
+                         ["warning", "warning", "success", None, "warning", "error", "error"])
+        self.assertIsNone(by("vram"), "no GPU")
+        self.host.sample.cpu = 0.9
+        self.assertEqual(by("cpu"), "error")
+        by("temperature")
         self.host._fail(monitor.OFFLINE, "")
         self.assertIsNone(view.name_heat(self.host, self.settings), "an old temperature says nothing")
 

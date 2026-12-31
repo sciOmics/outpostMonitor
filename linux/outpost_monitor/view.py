@@ -15,7 +15,7 @@ GRAPHS = {  # key: title, short name, color
 PARTS = {**{k: GRAPHS[k][:2] for k in ("cpu", "memory", "gpu", "disk", "space")}, "network": ("Network and load", "NET"), "upkeep": ("Health and upkeep", "HLT")}
 STYLES = {"bars": ("Bars", 5), "lines": ("Lines", 25), "numbers": ("Numbers", 27)}  # title, width of each graph
 PLACES = {"beside": "Beside graphs", "under": "Under graphs"}
-NAME_HEAT = {"off": "Off", "always": "Always", "warm": "Only when warm or hot"}  # names colored by temperature
+NAME_HEAT = {"off": "Off", "always": "Always", "warm": "Only when high"}  # names colored by a reading
 CLICKS = {"window": "Opens its window", "expand": "Expands its card"}
 COLORS = {"mono": "None", "graph": "By graph", "load": "By level"}
 HEAT = {"success": ("#1b7a38", "#33d17a"), "warning": ("#b25000", "#ff9f0a"), "error": ("#c9201a", "#ff6961")}  # on light, on dark
@@ -58,12 +58,17 @@ def hottest_part(s, limits=lambda limit: limit.usual):
 
 
 def name_heat(host, settings):
-    """The style of a machine's name in the top bar, or None: the worst of its CPU, GPU and drives, each by its own limit."""
-    choice = settings["menuBarNameHeat"]
+    """The style of a machine's name in the top bar, or None: by how high the chosen reading is. See Graph.heat."""
+    choice, metric = settings["menuBarNameHeat"], settings["menuBarNameMetric"]
     if choice not in ("always", "warm") or host.status != LIVE or not host.sample:
         return None
-    part = hottest_part(host.sample, _limits(host, settings))
-    return part[2] if part and not (part[2] == "success" and choice == "warm") else None
+    if metric in GRAPHS and metric != "temperature":
+        v = graph_value(metric, host.sample)
+        style = None if v is None else {"normal": "success", "high": "warning", "critical": "error"}[level(v)]
+    else:
+        part = hottest_part(host.sample, _limits(host, settings))
+        style = part and part[2]
+    return None if style == "success" and choice == "warm" else style
 
 
 def plain(text):

@@ -28,6 +28,14 @@ enum Graph: String, CaseIterable, Identifiable {
     }
 }
 
+extension Graph {
+    /// How high this reading is, for the color of a machine's name. Nil when the machine has no such reading.
+    func heat(_ s: Sample, limits: (Limit) -> Int) -> Heat? {
+        if self == .temperature { return Limit.hottestPart(s, limits: limits)?.heat }
+        return value(s).map(Heat.init(share:))
+    }
+}
+
 /// A part of a machine's card in the panel. Warnings, such as a degraded RAID, always show.
 enum PanelItem: String, CaseIterable, Identifiable {
     case cpu, memory, gpu, disk, space, network, upkeep
@@ -75,6 +83,8 @@ struct MenuBarOptions {
     var columns: Int { didSet { UserDefaults.standard.set(columns, forKey: "panelColumns") } }
     var place: NamePlace { didSet { UserDefaults.standard.set(place.rawValue, forKey: "menuBarNamePlace") } }
     var nameHeat: NameHeat { didSet { UserDefaults.standard.set(nameHeat.rawValue, forKey: "menuBarNameHeat") } }
+    /// The reading that colors the names.
+    var nameMetric: Graph { didSet { UserDefaults.standard.set(nameMetric.rawValue, forKey: "menuBarNameMetric") } }
     /// Names shown in the menu bar instead of a machine's initial.
     var labels: [String: String] { didSet { UserDefaults.standard.set(labels, forKey: "menuBarLabels") } }
     /// Colors chosen in place of the usual ones, as "#RRGGBB".
@@ -97,6 +107,7 @@ struct MenuBarOptions {
         columns = min(3, max(0, d.integer(forKey: "panelColumns")))
         place = d.string(forKey: "menuBarNamePlace").flatMap(NamePlace.init) ?? .beside
         nameHeat = d.string(forKey: "menuBarNameHeat").flatMap(NameHeat.init) ?? .off
+        nameMetric = d.string(forKey: "menuBarNameMetric").flatMap(Graph.init) ?? .temperature
         labels = d.dictionary(forKey: "menuBarLabels") as? [String: String] ?? [:]
         colors = d.dictionary(forKey: "menuBarColors") as? [String: String] ?? [:]
         graphs = Self.load("menuBarMachineGraphs")
@@ -151,7 +162,7 @@ func menuBarIcon(_ hosts: [HostMonitor], _ options: MenuBarOptions, limit: (Limi
             if g == .temperature, let p = Limit.hottestPart(s, limits: limits) { b.text = "\(Int(p.degrees))°"; b.level = p.heat.level }
             return b
         }
-        return (options.label(h.config.name), live, live ? options.nameHeat.shows(h.sample.flatMap { Limit.hottest($0, limits: limits) }) : nil, bars)
+        return (options.label(h.config.name), live, live ? options.nameHeat.shows(h.sample.flatMap { options.nameMetric.heat($0, limits: limits) }) : nil, bars)
     }
     // Always leave something to click.
     guard !cells.isEmpty else {

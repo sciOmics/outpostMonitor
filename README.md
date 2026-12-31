@@ -153,8 +153,9 @@ Each machine has its initial, or a short name you choose, and its own graphs. Cl
 
 - **Style:** bars, line graphs of the last minute, or numbers.
 - **Names:** beside or under the graphs. Type a name for a machine in the table.
-- **Color names by temperature:** always, or only when a machine is warm or hot. The hottest of its CPU, GPU
-  and drives counts. Machines that report no temperature keep the usual color.
+- **Color names:** always, or only when a reading is high. Choose which one: CPU, memory, GPU, GPU memory, temperature,
+  disk activity or disk space. Names are green, orange from 75% and red from 90%; for temperature, orange at 80% of the
+  alert limit and red at the limit. Machines without that reading keep the usual color.
 - **Graphs:** CPU, memory, GPU, GPU memory (VRAM), temperature, disk activity (I/O) and disk space (DSK).
   Temperature shows the CPU, GPU or drive that is closest to its own alert limit, and is full at that limit.
 - **Color:** none, by graph (CPU blue, memory green, GPU purple, VRAM pink, temperature red, disk activity orange, disk space teal),
